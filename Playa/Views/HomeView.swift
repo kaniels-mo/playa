@@ -2,7 +2,7 @@ import SwiftUI
 
 struct HomeView: View {
     @EnvironmentObject var library: LibraryStore
-    @EnvironmentObject var player: AudioEngineController
+    @EnvironmentObject var webPlayer: YouTubePlayerController
     @State private var focusedArtist: Artist?
 
     /// TODO: replace with artists derived from search/library history once you've
@@ -64,7 +64,7 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     ForEach(tracks.prefix(12)) { track in
                         TrackTile(track: track) {
-                            player.setQueue(tracks, startAt: tracks.firstIndex(of: track) ?? 0)
+                            webPlayer.playQueue(tracks, startAt: tracks.firstIndex(of: track) ?? 0)
                             library.recordPlay(of: track)
                         }
                     }

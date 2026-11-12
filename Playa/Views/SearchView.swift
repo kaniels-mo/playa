@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SearchView: View {
     @EnvironmentObject var library: LibraryStore
-    @EnvironmentObject var player: AudioEngineController
+    @EnvironmentObject var webPlayer: YouTubePlayerController
 
     @State private var query = ""
     @State private var results: [Track] = []
@@ -18,7 +18,7 @@ struct SearchView: View {
                 ForEach(results) { track in
                     SearchResultRow(track: track) {
                         library.remember(track)
-                        player.setQueue(results, startAt: results.firstIndex(of: track) ?? 0)
+                        webPlayer.playQueue(results, startAt: results.firstIndex(of: track) ?? 0)
                         library.recordPlay(of: track)
                     } onAddToPlaylist: { playlistID in
                         library.add(track: track, to: playlistID)
