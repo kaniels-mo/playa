@@ -79,8 +79,11 @@ final class YouTubePlayerController: NSObject, ObservableObject {
             evaluate("setPending('\(sanitized(track.id))')")
         } else {
             hasLoadedPage = true
-            webView.loadHTMLString(Self.playerHTML(videoID: sanitized(track.id)),
-                                   baseURL: URL(string: "https://www.youtube.com"))
+            // Embed origin must identify THIS app, not youtube.com: loading the
+            // page with a youtube.com base URL makes YouTube reject every embed
+            // with error 152 ("video unavailable"). Use the bundle ID as origin.
+            webView.loadHTMLString(Self.playerHTML(videoID: sanitized(track.id), origin: Self.appOrigin),
+                                   baseURL: URL(string: Self.appOrigin))
         }
     }
 
@@ -123,7 +126,14 @@ final class YouTubePlayerController: NSObject, ObservableObject {
         }
     }
 
-    private static func playerHTML(videoID: String) -> String {
+    /// Origin the embedded player claims, e.g. https://com.yourname.playa —
+    /// a third-party embed identity, as YouTube requires (errors 152/153 are
+    /// returned when the origin is missing or claims to be youtube.com).
+    private static var appOrigin: String {
+        "https://" + (Bundle.main.bundleIdentifier ?? "com.playa.app")
+    }
+
+    private static func playerHTML(videoID: String, origin: String) -> String {
         """
         <!DOCTYPE html>
         <html>
@@ -146,7 +156,7 @@ final class YouTubePlayerController: NSObject, ObservableObject {
             function onYouTubeIframeAPIReady() {
               player = new YT.Player('player', {
                 videoId: pending,
-                playerVars: { playsinline: 1, autoplay: 1, rel: 0 },
+                playerVars: { playsinline: 1, autoplay: 1, rel: 0, origin: '\(origin)', widget_referrer: '\(origin)' },
                 events: {
                   onReady: function(e) { post('ready'); e.target.playVideo(); },
                   onStateChange: function(e) {
