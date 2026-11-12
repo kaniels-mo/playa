@@ -86,9 +86,9 @@ private struct WheelCardTransform: ViewModifier {
 
     func body(content: Content) -> some View {
         let clamped = min(max(position, -3.4), 3.4)
-        let jitterX = (seed - 0.5) * 16
-        let jitterY = (seed - 0.5) * 30
-        let jitterRotation = (seed - 0.5) * 9
+        let jitterX = CGFloat(seed - 0.5) * 16
+        let jitterY = CGFloat(seed - 0.5) * 30
+        let jitterRotation = CGFloat(seed - 0.5) * 9
 
         let x = clamped * 92 + jitterX
         let y = abs(clamped) * 24 + jitterY
