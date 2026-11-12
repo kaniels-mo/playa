@@ -1,0 +1,71 @@
+import Foundation
+import YouTubeKit   // SPM: https://github.com/alexeichhorn/YouTubeKit
+
+/// Resolves a playable, audio-only stream URL for a given YouTube video ID.
+///
+/// IMPORTANT — read before shipping this anywhere but your own phone:
+/// YouTube's official iOS SDK (YouTube Player IFrame API wrapped in a WKWebView)
+/// does not expose raw/background-playable audio, so it can't satisfy lock-screen
+/// playback or feed AVAudioEngine for pitch shifting. There is no official Google
+/// SDK for third-party background audio extraction. This service instead uses
+/// YouTubeKit, an open-source client-side extractor (same category of tool as
+/// yt-dlp/NewPipe) that resolves the adaptive stream URLs YouTube's own web
+/// player uses. This is a personal, non-distributed build — running it only on
+/// your own device — but note it still operates outside YouTube's Terms of
+/// Service, which prohibit automated stream extraction. That's a policy risk you
+/// are accepting, not a legal or technical blocker.
+actor YouTubeStreamService {
+    static let shared = YouTubeStreamService()
+
+    enum StreamError: Error {
+        case noAudioStreamAvailable
+        case resolutionFailed(Error)
+    }
+
+    /// In-memory cache so we don't re-resolve the same video repeatedly in one session.
+    /// Signed stream URLs expire after a few hours, so this is intentionally not persisted.
+    private var resolvedCache: [String: (url: URL, resolvedAt: Date)] = [:]
+    private let cacheLifetime: TimeInterval = 60 * 30 // 30 min safety margin
+
+    func resolveAudioURL(videoID: String) async throws -> URL {
+        if let cached = resolvedCache[videoID], Date().timeIntervalSince(cached.resolvedAt) < cacheLifetime {
+            return cached.url
+        }
+
+        do {
+            let youtube = YouTube(videoID: videoID, methods: [.local, .remote])
+            let streams = try await youtube.streams
+
+            // Prefer audio-only adaptive streams (no video track) for lower bandwidth
+            // and simpler decoding; fall back to the best combined stream otherwise.
+            // filterAudioOnly() and highestAudioBitrateStream() ship with YouTubeKit.
+            guard let best = streams
+                .filterAudioOnly()
+                .filter({ $0.fileExtension == .m4a })
+                .highestAudioBitrateStream()
+                ?? streams.filter({ $0.includesAudioTrack }).first
+            else {
+                throw StreamError.noAudioStreamAvailable
+            }
+
+            resolvedCache[videoID] = (best.url, Date())
+            return best.url
+        } catch let error as StreamError {
+            throw error
+        } catch {
+            throw StreamError.resolutionFailed(error)
+        }
+    }
+
+    /// Fetches lightweight metadata (title, channel, thumbnail, duration) for a video.
+    /// Uses the official YouTube Data API v3 — fully within YouTube's terms, since
+    /// it only reads public metadata rather than extracting media streams.
+    func fetchMetadata(videoID: String) async throws -> Track {
+        try await YouTubeDataAPI.shared.fetchVideoMetadata(videoID: videoID)
+    }
+}
+
+// NOTE: filterAudioOnly(), highestAudioBitrateStream(), fileExtension, and
+// includesAudioTrack are all part of YouTubeKit's public API. If a future
+// YouTubeKit release renames any of these, Xcode's quick-fix (Cmd+.) on the
+// resulting error will show the current equivalent.

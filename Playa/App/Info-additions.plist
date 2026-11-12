@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  This is NOT a drop-in Info.plist — modern Xcode SwiftUI app targets generate
+  Info.plist automatically from build settings, so add these two entries via
+  target "Info" tab (or "Custom iOS Target Properties") instead of replacing
+  a file:
+
+  1. Target > Signing & Capabilities > "+ Capability" > Background Modes >
+     check "Audio, AirPlay, and Picture in Picture".
+     (This writes the UIBackgroundModes key below into the generated plist.)
+
+  2. Target > Info tab > add a new row:
+     Key: YOUTUBE_API_KEY   Type: String   Value: <your Google Cloud API key>
+-->
+<plist version="1.0">
+<dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
+    <key>YOUTUBE_API_KEY</key>
+    <string>YOUR_API_KEY_HERE</string>
+</dict>
+</plist>

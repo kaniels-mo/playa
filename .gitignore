@@ -1,0 +1,10 @@
+.DS_Store
+xcuserdata/
+*.xcuserstate
+build/
+DerivedData/
+Payload/
+*.ipa
+*.xcarchive
+Playa.xcodeproj/
+Playa/Info.plist
