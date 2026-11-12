@@ -45,14 +45,19 @@ actor YouTubeStreamService {
             let youtube = YouTube(videoID: videoID, methods: [.local, .remote])
             let streams = try await youtube.streams
 
-            // Prefer audio-only adaptive streams (no video track) for lower bandwidth
-            // and simpler decoding; fall back to the best combined stream otherwise.
-            // filterAudioOnly() and highestAudioBitrateStream() ship with YouTubeKit.
-            guard let best = streams
-                .filterAudioOnly()
-                .filter({ $0.fileExtension == .m4a })
-                .highestAudioBitrateStream()
-                ?? streams.filter({ $0.includesAudioTrack }).first
+            // Audio-only m4a closest to 128 kbps. Playback waits for the FULL
+            // file to download before the first sound, so the earlier
+            // "highest bitrate" pick roughly doubled the wait for no audible
+            // benefit on phone speakers. Fall back to a natively playable
+            // combined MP4 (AAC decodes in AVAudioFile; WebM/Opus does not).
+            let audioOnly = streams.filterAudioOnly().filter { $0.fileExtension == .m4a }
+            let targetBitrate = 128_000
+            guard let best = audioOnly.min(by: {
+                    abs(($0.bitrate ?? targetBitrate) - targetBitrate) < abs(($1.bitrate ?? targetBitrate) - targetBitrate)
+                })
+                ?? streams.filterVideoAndAudio()
+                    .filter({ $0.isNativelyPlayable && $0.fileExtension == .mp4 })
+                    .highestAudioBitrateStream()
             else {
                 throw StreamError.noAudioStreamAvailable
             }

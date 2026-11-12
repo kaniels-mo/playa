@@ -55,6 +55,9 @@ private struct MiniPlayerBar: View {
                 Text(player.currentTrack?.artistName ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
+            if player.isBuffering {
+                ProgressView()
+            }
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
             }

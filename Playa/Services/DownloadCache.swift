@@ -54,17 +54,7 @@ actor DownloadCache {
 
         let task = Task<URL, Error> {
             let remoteURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id)
-            // NOTE: URLSession.download does NOT throw on HTTP errors — a 403
-            // returns an error-page body. Validate status before saving, or the
-            // error page gets cached as ".m4a" and AVAudioFile fails later.
-            let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
-            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                throw CacheError.httpStatus(http.statusCode)
-            }
-            let size = (try? FileManager.default.attributesOfItem(atPath: tempURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-            guard size > 0 else { throw CacheError.emptyDownload }
-            try? FileManager.default.removeItem(at: cached)
-            try FileManager.default.moveItem(at: tempURL, to: cached)
+            try await DownloadCache.shared.downloadFile(from: remoteURL, to: cached)
             return cached
         }
         inFlight[track.id] = task
@@ -96,6 +86,101 @@ actor DownloadCache {
 
     func isDownloadedOffline(_ track: Track) -> Bool {
         FileManager.default.fileExists(atPath: downloadsDirectory.appendingPathComponent("\(track.id).m4a").path)
+    }
+
+    /// Downloads a stream to disk, in parallel byte-range chunks when the
+    /// server supports ranges. A single connection to the stream host is
+    /// throttled hard enough that a whole song took minutes; parallel chunks
+    /// plus the smaller ~128 kbps stream bring first-play down to seconds.
+    /// The finished file stays in Caches/Downloads on the phone, so later
+    /// plays (including locked/offline) read it locally with no network.
+    nonisolated func downloadFile(from url: URL, to destination: URL) async throws {
+        // Probe total size with a 1-byte range request.
+        var probe = URLRequest(url: url)
+        probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let (_, probeResponse) = try await URLSession.shared.data(for: probe)
+        let probeHTTP = probeResponse as? HTTPURLResponse
+        if let code = probeHTTP?.statusCode, !(200...299).contains(code) {
+            throw CacheError.httpStatus(code)
+        }
+        let total = probeHTTP
+            .flatMap { $0.value(forHTTPHeaderField: "Content-Range") }
+            .flatMap { $0.split(separator: "/").last }
+            .flatMap { Int64($0) } ?? 0
+        let rangeSupported = probeHTTP?.statusCode == 206 && total > 0
+
+        let assembled: URL
+        if rangeSupported && total >= 2_000_000 {
+            assembled = try await downloadInChunks(url: url, total: total, chunkCount: 6)
+        } else {
+            assembled = try await downloadWhole(url: url)
+        }
+
+        let size = (try? FileManager.default.attributesOfItem(atPath: assembled.path)[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else {
+            try? FileManager.default.removeItem(at: assembled)
+            throw CacheError.emptyDownload
+        }
+        if rangeSupported && total > 0 && size != total {
+            try? FileManager.default.removeItem(at: assembled)
+            throw CacheError.downloadFailed
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: assembled, to: destination)
+    }
+
+    private nonisolated func downloadWhole(url: URL) async throws -> URL {
+        // NOTE: URLSession.download does NOT throw on HTTP errors — a 403
+        // returns an error-page body. Validate status before keeping it, or
+        // the error page gets cached as ".m4a" and AVAudioFile fails later.
+        let (tempURL, response) = try await URLSession.shared.download(from: url)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw CacheError.httpStatus(http.statusCode)
+        }
+        return tempURL
+    }
+
+    private nonisolated func downloadInChunks(url: URL, total: Int64, chunkCount: Int) async throws -> URL {
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("playa-dl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workDir) }
+
+        let chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
+        let parts: [(Int, URL)] = try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+            for index in 0..<chunkCount {
+                let start = Int64(index) * chunkSize
+                let end = min(start + chunkSize - 1, total - 1)
+                group.addTask {
+                    var request = URLRequest(url: url)
+                    request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+                    let (tempURL, response) = try await URLSession.shared.download(for: request)
+                    if let http = response as? HTTPURLResponse, http.statusCode != 206 {
+                        throw CacheError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
+                    }
+                    let partURL = workDir.appendingPathComponent("part-\(index)")
+                    try? FileManager.default.removeItem(at: partURL)
+                    try FileManager.default.moveItem(at: tempURL, to: partURL)
+                    return (index, partURL)
+                }
+            }
+            var collected: [(Int, URL)] = []
+            for try await part in group { collected.append(part) }
+            return collected.sorted { $0.0 < $1.0 }
+        }
+
+        let assembled = workDir.appendingPathComponent("assembled")
+        FileManager.default.createFile(atPath: assembled.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: assembled)
+        for (_, partURL) in parts {
+            try handle.write(contentsOf: Data(contentsOf: partURL))
+        }
+        try handle.close()
+        // Move out of workDir before the deferred cleanup deletes it.
+        let result = FileManager.default.temporaryDirectory
+            .appendingPathComponent("playa-file-\(UUID().uuidString)")
+        try FileManager.default.moveItem(at: assembled, to: result)
+        return result
     }
 
     /// Clears the transient stream cache (not explicit offline downloads). Wire

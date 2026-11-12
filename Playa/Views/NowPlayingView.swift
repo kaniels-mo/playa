@@ -62,6 +62,14 @@ struct NowPlayingView: View {
             .padding(.horizontal, 24)
             .padding(.top, 16)
 
+            if player.isBuffering {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Loading…").font(.footnote).foregroundStyle(.secondary)
+                }
+                .padding(.top, 16)
+            }
+
             HStack(spacing: 36) {
                 Button(action: player.skipToPrevious) { Image(systemName: "backward.fill").font(.title2) }
                 Button(action: player.togglePlayPause) {
