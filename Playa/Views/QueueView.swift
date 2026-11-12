@@ -1,29 +1,21 @@
 import SwiftUI
 
 struct QueueView: View {
-    @EnvironmentObject var webPlayer: YouTubePlayerController
+    @EnvironmentObject var player: AudioEngineController
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             List {
-                if let current = webPlayer.currentTrack {
+                if let current = player.currentTrack {
                     Section("Now playing") {
                         TrackRow(track: current)
                     }
                 }
-                if !webPlayer.queue.isEmpty {
-                    Section("Queue") {
-                        ForEach(Array(webPlayer.queue.enumerated()), id: \.element.id) { index, track in
-                            Button {
-                                webPlayer.playTrackAtQueueIndex(index)
-                                dismiss()
-                            } label: {
-                                TrackRow(track: track)
-                            }
-                            .foregroundStyle(.primary)
-                        }
-                    }
+                Section("Up next") {
+                    Text("Queue reordering hooks into AudioEngineController.queue — expose it as @Published if you want drag-to-reorder here.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Queue")

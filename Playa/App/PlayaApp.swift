@@ -4,7 +4,6 @@ import AVFoundation
 @main
 struct PlayaApp: App {
     @StateObject private var player = AudioEngineController.shared
-    @StateObject private var webPlayer = YouTubePlayerController.shared
     @StateObject private var library = LibraryStore.shared
 
     init() {
@@ -18,7 +17,6 @@ struct PlayaApp: App {
         WindowGroup {
             RootTabView()
                 .environmentObject(player)
-                .environmentObject(webPlayer)
                 .environmentObject(library)
                 .preferredColorScheme(.dark)
         }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var player: AudioEngineController
     @State private var isCreatingPlaylist = false
     @State private var newPlaylistName = ""
 
@@ -57,7 +58,7 @@ private enum LibraryDestination: Hashable {
 
 struct PlaylistDetailView: View {
     @EnvironmentObject var library: LibraryStore
-    @EnvironmentObject var webPlayer: YouTubePlayerController
+    @EnvironmentObject var player: AudioEngineController
 
     var playlist: Playlist?
     var title: String?
@@ -98,7 +99,7 @@ struct PlaylistDetailView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    webPlayer.playQueue(tracks, startAt: tracks.firstIndex(of: track) ?? 0)
+                    player.setQueue(tracks, startAt: tracks.firstIndex(of: track) ?? 0)
                     library.recordPlay(of: track)
                 }
             }
