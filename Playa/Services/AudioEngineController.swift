@@ -16,6 +16,9 @@ final class AudioEngineController: ObservableObject {
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var isBuffering: Bool = false
+    /// Download completion 0...1 while buffering a new track (nil = unknown /
+    /// not downloading). Drives the buffering progress bar.
+    @Published private(set) var bufferingProgress: Double?
     /// Last playback failure, surfaced in the UI. Previously load failures were
     /// only print()-ed, which made "tap, nothing plays" impossible to diagnose.
     @Published var playbackError: String?
@@ -192,12 +195,32 @@ final class AudioEngineController: ObservableObject {
         playbackGeneration += 1
         let generation = playbackGeneration
         seekOffset = 0
+        // Stop the previous song IMMEDIATELY. Before this, the old chain kept
+        // playing underneath while the new track downloaded — the user heard
+        // the old song "in the background" behind the loading UI. Generation
+        // is already bumped, so the stop() completion callbacks are ignored.
+        chainA.player.stop()
+        chainB.player.stop()
+        isPlaying = false
+        stopDisplayLink()
+        currentTime = 0
+        duration = 0
         isBuffering = true
+        bufferingProgress = nil
         playbackError = nil
         currentTrack = track
+        NowPlayingManager.shared.update(track: track, isPlaying: false, currentTime: 0, duration: 0)
         var stage = "resolving/downloading the audio stream"
         do {
-            let localURL = try await DownloadCache.shared.localFileURL(for: track)
+            let localURL = try await DownloadCache.shared.localFileURL(for: track) { [weak self] progress in
+                Task { @MainActor in
+                    guard let self, generation == self.playbackGeneration else { return }
+                    self.bufferingProgress = progress
+                }
+            }
+            // A newer tap superseded this load while it was downloading.
+            // Bail instead of starting a stale song over the current one.
+            guard generation == playbackGeneration else { return }
             stage = "opening the downloaded audio file"
             let file: AVAudioFile
             do {
@@ -227,10 +250,13 @@ final class AudioEngineController: ObservableObject {
                 startDisplayLink()
             }
             isBuffering = false
+            bufferingProgress = nil
             NowPlayingManager.shared.update(track: track, isPlaying: isPlaying, currentTime: 0, duration: duration)
             scheduleGaplessLookahead(generation: generation)
         } catch {
+            guard generation == playbackGeneration else { return }
             isBuffering = false
+            bufferingProgress = nil
             playbackError = "Couldn't play \u{201C}\(track.title)\u{201D} — failed while \(stage): \(error.localizedDescription) Tap the song again to retry."
             print("Playa: failed to load \(track.id) at stage '\(stage)': \(error)")
         }
@@ -270,6 +296,8 @@ final class AudioEngineController: ObservableObject {
 
         do {
             let localURL = try await DownloadCache.shared.localFileURL(for: nextTrack)
+            // User tapped a different song while this crossfade downloaded.
+            guard generation == playbackGeneration else { return }
             let file = try AVAudioFile(forReading: localURL)
             incoming.player.scheduleFile(file, at: nil) { [weak self] in
                 Task { @MainActor in self?.handleTrackFinished(generation: generation) }

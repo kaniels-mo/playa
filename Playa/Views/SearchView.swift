@@ -22,8 +22,6 @@ struct SearchView: View {
                         library.recordPlay(of: track)
                     } onAddToPlaylist: { playlistID in
                         library.add(track: track, to: playlistID)
-                    } onDownload: {
-                        Task { try? await DownloadCache.shared.downloadForOffline(track) }
                     }
                 }
             }
@@ -59,7 +57,6 @@ private struct SearchResultRow: View {
     let track: Track
     let onPlay: () -> Void
     let onAddToPlaylist: (UUID) -> Void
-    let onDownload: () -> Void
     @EnvironmentObject var library: LibraryStore
 
     var body: some View {
@@ -87,7 +84,6 @@ private struct SearchResultRow: View {
                         Button(playlist.name) { onAddToPlaylist(playlist.id) }
                     }
                 }
-                Button("Download for offline", systemImage: "arrow.down.circle", action: onDownload)
             } label: {
                 Image(systemName: "ellipsis.circle").foregroundStyle(.secondary)
             }

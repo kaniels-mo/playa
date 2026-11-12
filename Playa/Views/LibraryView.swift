@@ -14,9 +14,6 @@ struct LibraryView: View {
                         Label("Liked songs", systemImage: "heart.fill")
                             .foregroundStyle(.pink)
                     }
-                    NavigationLink(value: LibraryDestination.downloads) {
-                        Label("Downloaded", systemImage: "arrow.down.circle.fill")
-                    }
                 }
                 Section("Playlists") {
                     ForEach(library.playlists) { playlist in
@@ -34,7 +31,6 @@ struct LibraryView: View {
             .navigationDestination(for: LibraryDestination.self) { destination in
                 switch destination {
                 case .liked: PlaylistDetailView(title: "Liked songs", tracks: library.likedTracks)
-                case .downloads: DownloadsView()
                 case .playlist(let playlist): PlaylistDetailView(playlist: playlist)
                 }
             }
@@ -52,7 +48,7 @@ struct LibraryView: View {
 }
 
 private enum LibraryDestination: Hashable {
-    case liked, downloads
+    case liked
     case playlist(Playlist)
 }
 
@@ -108,13 +104,4 @@ struct PlaylistDetailView: View {
     }
 }
 
-struct DownloadsView: View {
-    var body: some View {
-        // TODO: enumerate the offline Downloads folder (DownloadCache) and show
-        // it here alongside LibraryStore.knownTracks for titles/art. Kept as a
-        // stub so the nav destination compiles cleanly.
-        Text("Downloaded tracks will appear here.")
-            .foregroundStyle(.secondary)
-            .navigationTitle("Downloaded")
-    }
-}
+

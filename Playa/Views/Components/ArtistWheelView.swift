@@ -48,6 +48,18 @@ struct ArtistWheelView: View {
             }
         }
         .onAppear { if artists.indices.contains(settledIndex) { onFocusChange(artists[settledIndex]) } }
+        // When the artist set changes (e.g. placeholders -> your real recent
+        // artists after the first play), restart from the most recent artist.
+        .onChange(of: artists) { _, _ in settledIndex = 0 }
+        // Slideshow: advance every few seconds while the user isn't dragging.
+        .onReceive(Timer.publish(every: 3.5, on: .main, in: .common).autoconnect()) { _ in
+            guard artists.count > 1, dragTranslation == 0 else { return }
+            let next = (settledIndex + 1) % artists.count
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+                settledIndex = next
+            }
+            onFocusChange(artists[next])
+        }
     }
 
     private func visibleIndices() -> [Int] {
@@ -58,6 +70,7 @@ struct ArtistWheelView: View {
     }
 
     private func settle(afterDrag predictedTranslation: CGFloat) {
+        guard !artists.isEmpty else { return }
         let indexDelta = Int((-predictedTranslation / itemSpacing).rounded())
         let newIndex = min(max(settledIndex + indexDelta, 0), artists.count - 1)
         withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {

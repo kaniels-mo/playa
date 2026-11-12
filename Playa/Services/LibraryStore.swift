@@ -82,9 +82,43 @@ final class LibraryStore: ObservableObject {
         save()
     }
 
+    /// Artists ordered by most recent play, derived from recentlyPlayed so
+    /// the home slideshow reflects real listening history (including plays
+    /// recorded before this derivation existed). One entry per artist, with
+    /// that artist's track count across known tracks.
+    var recentArtists: [Artist] {
+        var counts: [String: Int] = [:]
+        for track in knownTracks.values {
+            counts[track.artistID, default: 0] += 1
+        }
+        var seen: Set<String> = []
+        var result: [Artist] = []
+        for track in recentlyPlayed {
+            let key = track.artistID.isEmpty ? track.artistName : track.artistID
+            guard seen.insert(key).inserted else { continue }
+            result.append(Artist(
+                id: key,
+                name: track.artistName,
+                thumbnailURL: track.thumbnailURL,
+                trackCount: counts[track.artistID] ?? 1
+            ))
+        }
+        return result
+    }
+
     // MARK: - Lookup helpers
 
-    func remember(_ track: Track) { knownTracks[track.id] = track }
+    func remember(_ track: Track) {
+        knownTracks[track.id] = track
+        // Keep knownArtists in sync: previously nothing ever populated it,
+        // so the home wheel always fell back to placeholder artists.
+        let key = track.artistID.isEmpty ? track.artistName : track.artistID
+        var artist = knownArtists[key] ?? Artist(id: key, name: track.artistName, thumbnailURL: track.thumbnailURL, trackCount: 0)
+        artist.name = track.artistName
+        if artist.thumbnailURL == nil { artist.thumbnailURL = track.thumbnailURL }
+        artist.trackCount = knownTracks.values.filter { $0.artistID == track.artistID }.count
+        knownArtists[key] = artist
+    }
     func remember(_ artist: Artist) { knownArtists[artist.id] = artist }
 
     func tracks(in playlist: Playlist) -> [Track] { playlist.trackIDs.compactMap { knownTracks[$0] } }

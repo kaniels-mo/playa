@@ -18,9 +18,20 @@ struct RootTabView: View {
             }
 
             if player.currentTrack != nil {
-                MiniPlayerBar { showingNowPlaying = true }
-                    .padding(.bottom, 48) // sits just above the tab bar
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                VStack(spacing: 6) {
+                    if player.isBuffering {
+                        if let progress = player.bufferingProgress {
+                            ProgressView(value: progress)
+                                .progressViewStyle(.linear)
+                                .padding(.horizontal, 14)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    MiniPlayerBar { showingNowPlaying = true }
+                }
+                .padding(.bottom, 48) // sits just above the tab bar
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: player.currentTrack)
@@ -55,9 +66,6 @@ private struct MiniPlayerBar: View {
                 Text(player.currentTrack?.artistName ?? "").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            if player.isBuffering {
-                ProgressView()
-            }
             Button(action: player.togglePlayPause) {
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
             }

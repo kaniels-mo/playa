@@ -63,10 +63,18 @@ struct NowPlayingView: View {
             .padding(.top, 16)
 
             if player.isBuffering {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Loading…").font(.footnote).foregroundStyle(.secondary)
+                VStack(spacing: 6) {
+                    if let progress = player.bufferingProgress {
+                        ProgressView(value: progress)
+                            .progressViewStyle(.linear)
+                        Text("Loading \(Int(progress * 100))%")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        ProgressView()
+                        Text("Loading…").font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
+                .padding(.horizontal, 24)
                 .padding(.top, 16)
             }
 
@@ -91,13 +99,6 @@ struct NowPlayingView: View {
                     Label("Pitch", systemImage: "tuningfork")
                 }
                 Spacer()
-                if let track = player.currentTrack {
-                    Button {
-                        Task { try? await DownloadCache.shared.downloadForOffline(track) }
-                    } label: {
-                        Image(systemName: "arrow.down.circle")
-                    }
-                }
             }
             .font(.body)
             .padding(.horizontal, 32)

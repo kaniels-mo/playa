@@ -10,9 +10,6 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var duration: TimeInterval  // seconds, from video metadata (may be 0 until resolved)
     var addedAt: Date = Date()
 
-    /// Local cache location if this track has been downloaded for offline playback.
-    var isDownloaded: Bool = false
-
     var videoURL: URL {
         URL(string: "https://www.youtube.com/watch?v=\(id)")!
     }

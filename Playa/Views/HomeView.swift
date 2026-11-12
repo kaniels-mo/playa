@@ -5,12 +5,10 @@ struct HomeView: View {
     @EnvironmentObject var player: AudioEngineController
     @State private var focusedArtist: Artist?
 
-    /// TODO: replace with artists derived from search/library history once you've
-    /// used the app for a bit — seeded here so the wheel has something to show.
+    /// Slideshow artists = artists you actually played, most recent first.
+    /// Placeholder cards only appear before the first ever play.
     private var featuredArtists: [Artist] {
-        Array(library.knownArtists.values).isEmpty
-            ? Artist.samplePlaceholders
-            : Array(library.knownArtists.values).sorted { $0.name < $1.name }
+        library.recentArtists.isEmpty ? Artist.samplePlaceholders : library.recentArtists
     }
 
     var body: some View {

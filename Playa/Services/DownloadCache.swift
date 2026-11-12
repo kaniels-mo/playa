@@ -28,22 +28,11 @@ actor DownloadCache {
         return dir
     }()
 
-    /// Explicit offline downloads live in Documents so they survive cache eviction
-    /// and iOS "Offload App" cleanup; streamed-and-forgotten tracks live in Caches.
-    private let downloadsDirectory: URL = {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Downloads", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
-
     private var inFlight: [String: Task<URL, Error>] = [:]
 
-    func localFileURL(for track: Track) async throws -> URL {
-        if let downloaded = downloadsDirectory.appendingPathComponent("\(track.id).m4a") as URL?,
-           FileManager.default.fileExists(atPath: downloaded.path) {
-            return downloaded
-        }
+    /// - parameter onProgress: download completion 0...1 when the total size
+    ///   is known (chunked path); may never fire for small whole-file loads.
+    func localFileURL(for track: Track, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
         let cached = cacheDirectory.appendingPathComponent("\(track.id).m4a")
         if FileManager.default.fileExists(atPath: cached.path) {
             return cached
@@ -54,22 +43,12 @@ actor DownloadCache {
 
         let task = Task<URL, Error> {
             let remoteURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id)
-            try await DownloadCache.shared.downloadFile(from: remoteURL, to: cached)
+            try await DownloadCache.shared.downloadFile(from: remoteURL, to: cached, onProgress: onProgress)
             return cached
         }
         inFlight[track.id] = task
         defer { inFlight[track.id] = nil }
         return try await task.value
-    }
-
-    /// Explicitly saves a track for offline listening (moves/copies it into the
-    /// non-evictable Downloads folder). Call from the "Download" action in the UI.
-    func downloadForOffline(_ track: Track) async throws {
-        let source = try await localFileURL(for: track)
-        let destination = downloadsDirectory.appendingPathComponent("\(track.id).m4a")
-        guard source != destination else { return }
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.copyItem(at: source, to: destination)
     }
 
     /// Removes a cached stream file (e.g. after it failed to decode, so the
@@ -79,22 +58,13 @@ actor DownloadCache {
         try? FileManager.default.removeItem(at: cached)
     }
 
-    func removeOfflineDownload(_ track: Track) {
-        let destination = downloadsDirectory.appendingPathComponent("\(track.id).m4a")
-        try? FileManager.default.removeItem(at: destination)
-    }
-
-    func isDownloadedOffline(_ track: Track) -> Bool {
-        FileManager.default.fileExists(atPath: downloadsDirectory.appendingPathComponent("\(track.id).m4a").path)
-    }
-
     /// Downloads a stream to disk, in parallel byte-range chunks when the
     /// server supports ranges. A single connection to the stream host is
     /// throttled hard enough that a whole song took minutes; parallel chunks
     /// plus the smaller ~128 kbps stream bring first-play down to seconds.
-    /// The finished file stays in Caches/Downloads on the phone, so later
-    /// plays (including locked/offline) read it locally with no network.
-    nonisolated func downloadFile(from url: URL, to destination: URL) async throws {
+    /// The finished file stays in the stream cache on the phone, so later
+    /// plays read it locally with no network.
+    nonisolated func downloadFile(from url: URL, to destination: URL, onProgress: (@Sendable (Double) -> Void)? = nil) async throws {
         // Probe total size with a 1-byte range request.
         var probe = URLRequest(url: url)
         probe.setValue("bytes=0-0", forHTTPHeaderField: "Range")
@@ -111,9 +81,10 @@ actor DownloadCache {
 
         let assembled: URL
         if rangeSupported && total >= 2_000_000 {
-            assembled = try await downloadInChunks(url: url, total: total, chunkCount: 6)
+            assembled = try await downloadInChunks(url: url, total: total, chunkCount: 6, onProgress: onProgress)
         } else {
             assembled = try await downloadWhole(url: url)
+            onProgress?(1.0)
         }
 
         let size = (try? FileManager.default.attributesOfItem(atPath: assembled.path)[.size] as? NSNumber)?.int64Value ?? 0
@@ -140,14 +111,14 @@ actor DownloadCache {
         return tempURL
     }
 
-    private nonisolated func downloadInChunks(url: URL, total: Int64, chunkCount: Int) async throws -> URL {
+    private nonisolated func downloadInChunks(url: URL, total: Int64, chunkCount: Int, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
         let workDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("playa-dl-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: workDir) }
 
         let chunkSize = (total + Int64(chunkCount) - 1) / Int64(chunkCount)
-        let parts: [(Int, URL)] = try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+        let parts: [(Int, URL)] = try await withThrowingTaskGroup(of: (Int, URL, Int64).self) { group in
             for index in 0..<chunkCount {
                 let start = Int64(index) * chunkSize
                 let end = min(start + chunkSize - 1, total - 1)
@@ -161,11 +132,16 @@ actor DownloadCache {
                     let partURL = workDir.appendingPathComponent("part-\(index)")
                     try? FileManager.default.removeItem(at: partURL)
                     try FileManager.default.moveItem(at: tempURL, to: partURL)
-                    return (index, partURL)
+                    return (index, partURL, end - start + 1)
                 }
             }
             var collected: [(Int, URL)] = []
-            for try await part in group { collected.append(part) }
+            var downloadedBytes: Int64 = 0
+            for try await part in group {
+                collected.append((part.0, part.1))
+                downloadedBytes += part.2
+                onProgress?(Double(downloadedBytes) / Double(total))
+            }
             return collected.sorted { $0.0 < $1.0 }
         }
 
