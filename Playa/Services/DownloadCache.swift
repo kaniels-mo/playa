@@ -7,7 +7,19 @@ import Foundation
 actor DownloadCache {
     static let shared = DownloadCache()
 
-    enum CacheError: Error { case downloadFailed }
+    enum CacheError: Error, LocalizedError {
+        case downloadFailed
+        case httpStatus(Int)
+        case emptyDownload
+
+        var errorDescription: String? {
+            switch self {
+            case .downloadFailed: return "Download failed."
+            case .httpStatus(let code): return "Download failed with HTTP \(code) (stream URL rejected or expired)."
+            case .emptyDownload: return "Downloaded file was empty."
+            }
+        }
+    }
 
     private let cacheDirectory: URL = {
         let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -42,7 +54,15 @@ actor DownloadCache {
 
         let task = Task<URL, Error> {
             let remoteURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id)
-            let (tempURL, _) = try await URLSession.shared.download(from: remoteURL)
+            // NOTE: URLSession.download does NOT throw on HTTP errors — a 403
+            // returns an error-page body. Validate status before saving, or the
+            // error page gets cached as ".m4a" and AVAudioFile fails later.
+            let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
+            if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+                throw CacheError.httpStatus(http.statusCode)
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: tempURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+            guard size > 0 else { throw CacheError.emptyDownload }
             try? FileManager.default.removeItem(at: cached)
             try FileManager.default.moveItem(at: tempURL, to: cached)
             return cached
@@ -60,6 +80,13 @@ actor DownloadCache {
         guard source != destination else { return }
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.copyItem(at: source, to: destination)
+    }
+
+    /// Removes a cached stream file (e.g. after it failed to decode, so the
+    /// next play re-downloads instead of reusing a corrupt cached file).
+    func evictCachedStream(for track: Track) {
+        let cached = cacheDirectory.appendingPathComponent("\(track.id).m4a")
+        try? FileManager.default.removeItem(at: cached)
     }
 
     func removeOfflineDownload(_ track: Track) {

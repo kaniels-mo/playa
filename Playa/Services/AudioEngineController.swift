@@ -16,6 +16,9 @@ final class AudioEngineController: ObservableObject {
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var isBuffering: Bool = false
+    /// Last playback failure, surfaced in the UI. Previously load failures were
+    /// only print()-ed, which made "tap, nothing plays" impossible to diagnose.
+    @Published var playbackError: String?
     @Published var pitchCents: Float = 0 {           // -2400...2400, 0 = unchanged
         didSet { activeChain.timePitch.pitch = pitchCents }
     }
@@ -190,10 +193,22 @@ final class AudioEngineController: ObservableObject {
         let generation = playbackGeneration
         seekOffset = 0
         isBuffering = true
+        playbackError = nil
         currentTrack = track
+        var stage = "resolving/downloading the audio stream"
         do {
             let localURL = try await DownloadCache.shared.localFileURL(for: track)
-            let file = try AVAudioFile(forReading: localURL)
+            stage = "opening the downloaded audio file"
+            let file: AVAudioFile
+            do {
+                file = try AVAudioFile(forReading: localURL)
+            } catch {
+                // A previously cached file may be a saved HTTP error page from
+                // before download validation existed. Evict so the next tap
+                // re-downloads instead of failing on the same bad file forever.
+                await DownloadCache.shared.evictCachedStream(for: track)
+                throw error
+            }
             currentFile = file
             sampleRate = file.processingFormat.sampleRate
             duration = Double(file.length) / sampleRate
@@ -216,7 +231,8 @@ final class AudioEngineController: ObservableObject {
             scheduleGaplessLookahead(generation: generation)
         } catch {
             isBuffering = false
-            print("Playa: failed to load \(track.id): \(error)")
+            playbackError = "Couldn't play \u{201C}\(track.title)\u{201D} — failed while \(stage): \(error.localizedDescription) Tap the song again to retry."
+            print("Playa: failed to load \(track.id) at stage '\(stage)': \(error)")
         }
     }
 

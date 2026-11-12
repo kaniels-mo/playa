@@ -27,6 +27,14 @@ struct RootTabView: View {
         .fullScreenCover(isPresented: $showingNowPlaying) {
             NowPlayingView()
         }
+        .alert("Playback error", isPresented: Binding(
+            get: { player.playbackError != nil },
+            set: { if !$0 { player.playbackError = nil } }
+        )) {
+            Button("OK", role: .cancel) { player.playbackError = nil }
+        } message: {
+            Text(player.playbackError ?? "")
+        }
     }
 }
 

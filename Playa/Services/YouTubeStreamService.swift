@@ -17,9 +17,18 @@ import YouTubeKit   // SPM: https://github.com/alexeichhorn/YouTubeKit
 actor YouTubeStreamService {
     static let shared = YouTubeStreamService()
 
-    enum StreamError: Error {
+    enum StreamError: Error, LocalizedError {
         case noAudioStreamAvailable
         case resolutionFailed(Error)
+
+        var errorDescription: String? {
+            switch self {
+            case .noAudioStreamAvailable:
+                return "No playable audio stream found for this video."
+            case .resolutionFailed(let underlying):
+                return "Stream resolution failed: \(underlying.localizedDescription)"
+            }
+        }
     }
 
     /// In-memory cache so we don't re-resolve the same video repeatedly in one session.
@@ -47,6 +56,10 @@ actor YouTubeStreamService {
             else {
                 throw StreamError.noAudioStreamAvailable
             }
+
+            // Per YouTubeKit docs: with preroll ads YouTube may only serve the
+            // stream after a short wait; requesting earlier fails with 403.
+            try await best.waitUntilAvailable()
 
             resolvedCache[videoID] = (best.url, Date())
             return best.url
