@@ -123,6 +123,20 @@ final class LibraryStore: ObservableObject {
 
     func tracks(in playlist: Playlist) -> [Track] { playlist.trackIDs.compactMap { knownTracks[$0] } }
 
+    /// Every known track by an artist (recently played + remembered), deduped,
+    /// most recently played first. Seed pool for artist mixes.
+    func tracks(for artist: Artist) -> [Track] {
+        func matches(_ track: Track) -> Bool {
+            track.artistID == artist.id || track.artistName.lowercased() == artist.name.lowercased()
+        }
+        var seen: Set<String> = []
+        var result: [Track] = []
+        for track in recentlyPlayed + knownTracks.values.sorted { $0.title < $1.title } where matches(track) {
+            if seen.insert(track.id).inserted { result.append(track) }
+        }
+        return result
+    }
+
     // MARK: - Persistence
 
     private func save() {

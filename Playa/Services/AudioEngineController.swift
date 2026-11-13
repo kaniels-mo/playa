@@ -26,8 +26,18 @@ final class AudioEngineController: ObservableObject {
         didSet { activeChain.timePitch.pitch = pitchCents }
     }
     @Published var playbackRate: Float = 1.0 {        // 0.25...4.0, 1 = normal speed
-        didSet { activeChain.timePitch.rate = playbackRate }
+        didSet {
+            activeChain.timePitch.rate = playbackRate
+            if playbackMode == .streaming && isPlaying { streamPlayer.rate = playbackRate }
+        }
     }
+    /// How the current track is playing. Streaming starts almost instantly;
+    /// the engine path (local file) is what makes pitch shifting possible.
+    enum PlaybackMode: Equatable { case streaming, engine }
+    @Published private(set) var playbackMode: PlaybackMode = .engine
+    /// True when the current track's file is fully in the local cache, so the
+    /// pitch controls can work on it (Library > Cached songs plays this way).
+    var pitchAvailableForCurrentTrack: Bool { playbackMode == .engine }
     @Published var crossfadeDuration: TimeInterval = 3.0
     @Published var isGaplessEnabled: Bool = true
 
@@ -43,6 +53,12 @@ final class AudioEngineController: ObservableObject {
     private var usingChainA = true
     private var activeChain: Chain { usingChainA ? chainA : chainB }
     private var standbyChain: Chain { usingChainA ? chainB : chainA }
+
+    // Streaming path (fast start). AVPlayer plays the resolved URL with
+    // range requests; pitch is unavailable there by design.
+    private let streamPlayer = AVPlayer()
+    private var streamEndObserver: NSObjectProtocol?
+    private var queuePrefersEngine = false
 
     private var displayLink: Timer?
     private var currentFile: AVAudioFile?
@@ -128,23 +144,37 @@ final class AudioEngineController: ObservableObject {
 
     // MARK: - Queue & transport
 
-    func setQueue(_ tracks: [Track], startAt index: Int = 0) {
+    /// - parameter forceEngine: play through the local-file engine even when
+    ///   streaming would be faster (Library > Cached songs, for pitch control).
+    func setQueue(_ tracks: [Track], startAt index: Int = 0, forceEngine: Bool = false) {
         queue = tracks
         queueIndex = index
+        queuePrefersEngine = forceEngine
         Task { await loadAndPlay(track: tracks[index], chain: activeChain, startPlayback: true) }
     }
 
     func play() {
-        guard let file = currentFile else { return }
+        if playbackMode == .streaming {
+            streamPlayer.play()
+            if playbackRate != 1.0 { streamPlayer.rate = playbackRate }
+            isPlaying = true
+            startDisplayLink()
+            NowPlayingManager.shared.update(track: currentTrack, isPlaying: true, currentTime: currentTime, duration: duration)
+            return
+        }
+        guard currentFile != nil else { return }
         activeChain.player.play()
         isPlaying = true
         startDisplayLink()
         NowPlayingManager.shared.update(track: currentTrack, isPlaying: true, currentTime: currentTime, duration: duration)
-        _ = file // silence unused warning if optimized away
     }
 
     func pause() {
-        activeChain.player.pause()
+        if playbackMode == .streaming {
+            streamPlayer.pause()
+        } else {
+            activeChain.player.pause()
+        }
         isPlaying = false
         stopDisplayLink()
         NowPlayingManager.shared.update(track: currentTrack, isPlaying: false, currentTime: currentTime, duration: duration)
@@ -165,6 +195,11 @@ final class AudioEngineController: ObservableObject {
     }
 
     func seek(to time: TimeInterval) {
+        if playbackMode == .streaming {
+            streamPlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600))
+            currentTime = time
+            return
+        }
         guard let file = currentFile else { return }
         // Bump generation BEFORE stop(): stop() synchronously fires the previous
         // scheduleFile completion handler, which would otherwise be mistaken for
@@ -201,6 +236,11 @@ final class AudioEngineController: ObservableObject {
         // is already bumped, so the stop() completion callbacks are ignored.
         chainA.player.stop()
         chainB.player.stop()
+        streamPlayer.pause()
+        if let streamEndObserver {
+            NotificationCenter.default.removeObserver(streamEndObserver)
+            self.streamEndObserver = nil
+        }
         isPlaying = false
         stopDisplayLink()
         currentTime = 0
@@ -210,8 +250,28 @@ final class AudioEngineController: ObservableObject {
         playbackError = nil
         currentTrack = track
         NowPlayingManager.shared.update(track: track, isPlaying: false, currentTime: 0, duration: 0)
-        var stage = "resolving/downloading the audio stream"
+        var stage = "resolving the audio stream"
         do {
+            // Fast path decision: stream unless the file is already fully
+            // cached, pitch is in use, or this queue asked for the engine
+            // (Library > Cached songs). Streaming starts in ~1-3 s; the song
+            // is then downloaded in the background so it becomes cached.
+            let cachedURL = await DownloadCache.shared.cachedFileURL(for: track)
+            guard generation == playbackGeneration else { return }
+            let useEngine = queuePrefersEngine || pitchCents != 0 || cachedURL != nil
+            if !useEngine {
+                playbackMode = .streaming
+                let streamURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id)
+                guard generation == playbackGeneration else { return }
+                startStreaming(url: streamURL, track: track, generation: generation, startPlayback: startPlayback)
+                isBuffering = false
+                bufferingProgress = nil
+                Task { _ = try? await DownloadCache.shared.localFileURL(for: track) }
+                return
+            }
+
+            playbackMode = .engine
+            stage = "downloading the audio stream"
             let localURL = try await DownloadCache.shared.localFileURL(for: track) { [weak self] progress in
                 Task { @MainActor in
                     guard let self, generation == self.playbackGeneration else { return }
@@ -260,6 +320,28 @@ final class AudioEngineController: ObservableObject {
             playbackError = "Couldn't play \u{201C}\(track.title)\u{201D} — failed while \(stage): \(error.localizedDescription) Tap the song again to retry."
             print("Playa: failed to load \(track.id) at stage '\(stage)': \(error)")
         }
+    }
+
+    private func startStreaming(url: URL, track: Track, generation: Int, startPlayback: Bool) {
+        let item = AVPlayerItem(url: url)
+        streamEndObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleTrackFinished(generation: generation) }
+        }
+        streamPlayer.replaceCurrentItem(with: item)
+        duration = track.duration
+        currentTime = 0
+        seekOffset = 0
+        if startPlayback {
+            streamPlayer.play()
+            if playbackRate != 1.0 { streamPlayer.rate = playbackRate }
+            isPlaying = true
+            startDisplayLink()
+        }
+        NowPlayingManager.shared.update(track: track, isPlaying: isPlaying, currentTime: 0, duration: duration)
     }
 
     private func handleTrackFinished(generation: Int) {
@@ -343,6 +425,15 @@ final class AudioEngineController: ObservableObject {
     }
 
     private func tick() {
+        if playbackMode == .streaming {
+            let t = streamPlayer.currentTime().seconds
+            if t.isFinite { currentTime = t }
+            if let itemDuration = streamPlayer.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
+                duration = itemDuration
+            }
+            NowPlayingManager.shared.update(track: currentTrack, isPlaying: isPlaying, currentTime: currentTime, duration: duration)
+            return
+        }
         guard let nodeTime = activeChain.player.lastRenderTime,
               let playerTime = activeChain.player.playerTime(forNodeTime: nodeTime) else { return }
         currentTime = seekOffset + Double(playerTime.sampleTime) / playerTime.sampleRate

@@ -14,6 +14,9 @@ struct LibraryView: View {
                         Label("Liked songs", systemImage: "heart.fill")
                             .foregroundStyle(.pink)
                     }
+                    NavigationLink(value: LibraryDestination.cached) {
+                        Label("Cached songs", systemImage: "internaldrive.fill")
+                    }
                 }
                 Section("Playlists") {
                     ForEach(library.playlists) { playlist in
@@ -31,6 +34,7 @@ struct LibraryView: View {
             .navigationDestination(for: LibraryDestination.self) { destination in
                 switch destination {
                 case .liked: PlaylistDetailView(title: "Liked songs", tracks: library.likedTracks)
+                case .cached: CachedSongsView()
                 case .playlist(let playlist): PlaylistDetailView(playlist: playlist)
                 }
             }
@@ -48,7 +52,7 @@ struct LibraryView: View {
 }
 
 private enum LibraryDestination: Hashable {
-    case liked
+    case liked, cached
     case playlist(Playlist)
 }
 
@@ -101,6 +105,67 @@ struct PlaylistDetailView: View {
             }
         }
         .navigationTitle(title ?? playlist?.name ?? "Playlist")
+    }
+}
+
+/// Songs whose audio file is fully downloaded in the local cache. These play
+/// through the engine, so pitch shifting works on them (streaming songs
+/// can't). A song lands here after it has been played once (background
+/// caching) — reload by leaving and re-entering this screen.
+struct CachedSongsView: View {
+    @EnvironmentObject var library: LibraryStore
+    @EnvironmentObject var player: AudioEngineController
+    @State private var tracks: [Track] = []
+
+    var body: some View {
+        Group {
+            if tracks.isEmpty {
+                ContentUnavailableView(
+                    "No cached songs yet",
+                    systemImage: "internaldrive",
+                    description: Text("Play a song and it will be saved here for pitch playback.")
+                )
+            } else {
+                List {
+                    ForEach(tracks) { track in
+                        HStack(spacing: 12) {
+                            AsyncImage(url: track.thumbnailURL) { $0.resizable().scaledToFill() } placeholder: {
+                                Color(.secondarySystemBackground)
+                            }
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.title).lineLimit(1)
+                                Text(track.artistName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "tuningfork").foregroundStyle(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            player.setQueue(tracks, startAt: tracks.firstIndex(of: track) ?? 0, forceEngine: true)
+                            library.recordPlay(of: track)
+                        }
+                    }
+                }
+                .listStyle(.plain)
+            }
+        }
+        .navigationTitle("Cached songs")
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        let ids = await DownloadCache.shared.cachedTrackIDs()
+        let idSet = Set(ids)
+        // Most recently played first, then any other known cached tracks.
+        var ordered = library.recentlyPlayed.filter { idSet.contains($0.id) }
+        let recentIDs = Set(ordered.map(\.id))
+        ordered += library.knownTracks.values
+            .filter { idSet.contains($0.id) && !recentIDs.contains($0.id) }
+            .sorted { $0.title < $1.title }
+        tracks = ordered
     }
 }
 

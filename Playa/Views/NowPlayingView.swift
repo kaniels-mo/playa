@@ -129,15 +129,20 @@ private struct PitchControlSheet: View {
         NavigationStack {
             Form {
                 Section("Pitch") {
-                    Slider(
-                        value: Binding(
-                            get: { Double(player.pitchCents) },
-                            set: { player.pitchCents = Float($0) }
-                        ),
-                        in: -1200...1200, step: 100
-                    )
-                    Text(pitchLabel).font(.footnote).foregroundStyle(.secondary)
-                    Button("Reset pitch") { player.pitchCents = 0 }
+                    if player.pitchAvailableForCurrentTrack {
+                        Slider(
+                            value: Binding(
+                                get: { Double(player.pitchCents) },
+                                set: { player.pitchCents = Float($0) }
+                            ),
+                            in: -1200...1200, step: 100
+                        )
+                        Text(pitchLabel).font(.footnote).foregroundStyle(.secondary)
+                        Button("Reset pitch") { player.pitchCents = 0 }
+                    } else {
+                        Text("Pitch needs a fully downloaded song. This one is streaming for a fast start — once it finishes caching in the background, play it from Library › Cached songs to use pitch.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 Section("Speed") {
                     Slider(

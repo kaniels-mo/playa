@@ -9,6 +9,9 @@ import SwiftUI
 struct ArtistWheelView: View {
     let artists: [Artist]
     var onFocusChange: (Artist) -> Void = { _ in }
+    /// Tapping the already-focused card asks the parent to play a mix by
+    /// that artist. Tapping a side card just focuses it first.
+    var onPlayArtist: (Artist) -> Void = { _ in }
 
     @State private var settledIndex: Int = 0
     @GestureState private var dragTranslation: CGFloat = 0
@@ -22,11 +25,15 @@ struct ArtistWheelView: View {
                 ZStack {
                     ForEach(visibleIndices(), id: \.self) { i in
                         let artist = artists[i]
-                        let position = CGFloat(i - settledIndex) - dragTranslation / itemSpacing
+                        // Inverted drag: cards travel opposite the finger —
+                        // swipe right and the fan moves left (and vice versa).
+                        let position = CGFloat(i - settledIndex) + dragTranslation / itemSpacing
                         ArtistWheelCard(artist: artist, isFocused: abs(position) < 0.4)
                             .modifier(WheelCardTransform(position: position, seed: seed(for: artist.id)))
                             .zIndex(1000 - abs(Double(position)))
-                            .onTapGesture { select(i) }
+                            .onTapGesture {
+                                if i == settledIndex { onPlayArtist(artist) } else { select(i) }
+                            }
                     }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -71,7 +78,8 @@ struct ArtistWheelView: View {
 
     private func settle(afterDrag predictedTranslation: CGFloat) {
         guard !artists.isEmpty else { return }
-        let indexDelta = Int((-predictedTranslation / itemSpacing).rounded())
+        // Sign matches the inverted drag direction above.
+        let indexDelta = Int((predictedTranslation / itemSpacing).rounded())
         let newIndex = min(max(settledIndex + indexDelta, 0), artists.count - 1)
         withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
             settledIndex = newIndex

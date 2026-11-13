@@ -35,8 +35,11 @@ struct RootTabView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: player.currentTrack)
-        .fullScreenCover(isPresented: $showingNowPlaying) {
+        // A sheet (not a full-screen cover) so the Now Playing screen can be
+        // dismissed with the standard swipe-down gesture, as users expect.
+        .sheet(isPresented: $showingNowPlaying) {
             NowPlayingView()
+                .presentationDragIndicator(.visible)
         }
         .alert("Playback error", isPresented: Binding(
             get: { player.playbackError != nil },

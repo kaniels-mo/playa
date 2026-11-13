@@ -51,6 +51,19 @@ actor DownloadCache {
         return try await task.value
     }
 
+    /// The fully downloaded cache file for a track, if it exists. A non-nil
+    /// result means the song can play through the engine (pitch available).
+    func cachedFileURL(for track: Track) -> URL? {
+        let cached = cacheDirectory.appendingPathComponent("\(track.id).m4a")
+        return FileManager.default.fileExists(atPath: cached.path) ? cached : nil
+    }
+
+    /// YouTube IDs of every fully cached song (for Library > Cached songs).
+    func cachedTrackIDs() -> [String] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "m4a" }.map { $0.deletingPathExtension().lastPathComponent }
+    }
+
     /// Removes a cached stream file (e.g. after it failed to decode, so the
     /// next play re-downloads instead of reusing a corrupt cached file).
     func evictCachedStream(for track: Track) {

@@ -23,9 +23,11 @@ struct HomeView: View {
 
                     ZStack {
                         RoundedRectangle(cornerRadius: 22).fill(Color.black)
-                        ArtistWheelView(artists: featuredArtists) { artist in
+                        ArtistWheelView(artists: featuredArtists, onFocusChange: { artist in
                             focusedArtist = artist
-                        }
+                        }, onPlayArtist: { artist in
+                            playArtistMix(artist)
+                        })
                         .padding(.vertical, 12)
                     }
                     .frame(height: 220)
@@ -52,6 +54,35 @@ struct HomeView: View {
             .navigationDestination(for: Playlist.self) { playlist in
                 PlaylistDetailView(playlist: playlist)
             }
+        }
+    }
+
+    /// Builds and plays a random mix for an artist: your liked songs by them
+    /// first, then songs you've played before, then fresh discoveries from
+    /// search — each tier shuffled, deduped, capped at 30 tracks.
+    private func playArtistMix(_ artist: Artist) {
+        Task {
+            var pool = library.tracks(for: artist)
+
+            if pool.count < 12 {
+                let discovered = (try? await YouTubeDataAPI.shared.search(query: "\(artist.name) songs")) ?? []
+                let matching = discovered.filter {
+                    $0.artistName.lowercased().contains(artist.name.lowercased())
+                        || artist.name.lowercased().contains($0.artistName.lowercased())
+                        || $0.artistID == artist.id
+                }
+                pool += matching.isEmpty ? discovered : matching
+            }
+
+            var seen: Set<String> = []
+            pool = pool.filter { seen.insert($0.id).inserted }
+
+            let liked = pool.filter { library.isLiked($0.id) }.shuffled()
+            let rest = pool.filter { !library.isLiked($0.id) }.shuffled()
+            let mix = Array((liked + rest).prefix(30))
+            guard let first = mix.first else { return }
+            player.setQueue(mix, startAt: 0)
+            library.recordPlay(of: first)
         }
     }
 
