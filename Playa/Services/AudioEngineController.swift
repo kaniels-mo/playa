@@ -79,6 +79,9 @@ final class AudioEngineController: ObservableObject {
 
     private init() {
         buildGraph()
+        // Start as soon as a little audio is buffered instead of waiting for
+        // AVPlayer's conservative stall-avoidance buffer.
+        streamPlayer.automaticallyWaitsToMinimizeStalling = false
         NowPlayingManager.shared.onRemoteCommand = { [weak self] command in
             self?.handle(command)
         }
@@ -313,6 +316,7 @@ final class AudioEngineController: ObservableObject {
             bufferingProgress = nil
             NowPlayingManager.shared.update(track: track, isPlaying: isPlaying, currentTime: 0, duration: duration)
             scheduleGaplessLookahead(generation: generation)
+            prefetchNextInQueue()
         } catch {
             guard generation == playbackGeneration else { return }
             isBuffering = false
@@ -322,8 +326,24 @@ final class AudioEngineController: ObservableObject {
         }
     }
 
+    /// Warms the signed-URL cache for likely next taps (search results, the
+    /// next song in the queue) so tapping them skips stream resolution —
+    /// usually the slowest part of starting a stream.
+    func prefetch(_ tracks: [Track]) {
+        for track in tracks.prefix(3) {
+            Task { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id) }
+        }
+    }
+
+    private func prefetchNextInQueue() {
+        guard queueIndex + 1 < queue.count else { return }
+        let next = queue[queueIndex + 1]
+        Task { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: next.id) }
+    }
+
     private func startStreaming(url: URL, track: Track, generation: Int, startPlayback: Bool) {
         let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = 1.0
         streamEndObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
             object: item,
@@ -336,12 +356,12 @@ final class AudioEngineController: ObservableObject {
         currentTime = 0
         seekOffset = 0
         if startPlayback {
-            streamPlayer.play()
-            if playbackRate != 1.0 { streamPlayer.rate = playbackRate }
+            streamPlayer.playImmediately(atRate: playbackRate)
             isPlaying = true
             startDisplayLink()
         }
         NowPlayingManager.shared.update(track: track, isPlaying: isPlaying, currentTime: 0, duration: duration)
+        prefetchNextInQueue()
     }
 
     private func handleTrackFinished(generation: Int) {

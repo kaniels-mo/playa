@@ -48,6 +48,27 @@ struct YouTubeDataAPI {
         }
     }
 
+    /// Autocomplete suggestions for the search bar. Uses Google's public
+    /// suggest endpoint scoped to YouTube (ds=yt) — the Data API has no
+    /// suggestions endpoint. Best-effort: any failure returns [].
+    func searchSuggestions(for query: String) async -> [String] {
+        var components = URLComponents(string: "https://suggestqueries.google.com/complete/search")
+        components?.queryItems = [
+            .init(name: "client", value: "firefox"),
+            .init(name: "ds", value: "yt"),
+            .init(name: "hl", value: "en"),
+            .init(name: "q", value: query)
+        ]
+        guard let url = components?.url,
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let top = try? JSONSerialization.jsonObject(with: data) as? [Any],
+              top.count > 1,
+              let list = top[1] as? [String]
+        else { return [] }
+        return list
+    }
+
     func fetchVideoMetadata(videoID: String) async throws -> Track {
         guard apiKey != "YOUR_API_KEY_HERE" else { throw APIError.missingAPIKey }
 

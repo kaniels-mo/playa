@@ -84,6 +84,32 @@ struct PlaylistDetailView: View {
 
     var body: some View {
         List {
+            if !tracks.isEmpty {
+                Section {
+                    HStack(spacing: 12) {
+                        Button {
+                            player.setQueue(tracks, startAt: 0)
+                            if let first = tracks.first { library.recordPlay(of: first) }
+                        } label: {
+                            Label("Play All", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button {
+                            let shuffled = tracks.shuffled()
+                            player.setQueue(shuffled, startAt: 0)
+                            if let first = shuffled.first { library.recordPlay(of: first) }
+                        } label: {
+                            Label("Shuffle", systemImage: "shuffle")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    .listRowBackground(Color.clear)
+                }
+            }
             ForEach(tracks) { track in
                 HStack(spacing: 12) {
                     AsyncImage(url: track.thumbnailURL) { $0.resizable().scaledToFill() } placeholder: {

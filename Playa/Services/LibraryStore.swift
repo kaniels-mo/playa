@@ -43,6 +43,22 @@ final class LibraryStore: ObservableObject {
             playlists[index].trackIDs.append(track.id)
             save()
         }
+        ensurePlaylistFullyCached(playlistID)
+    }
+
+    /// Background-downloads every song in the playlist that isn't already
+    /// cached, so playlist songs are always fully local (fast engine
+    /// playback + pitch). Sequential to avoid saturating the connection.
+    private func ensurePlaylistFullyCached(_ playlistID: UUID) {
+        guard let playlist = playlists.first(where: { $0.id == playlistID }) else { return }
+        let songs = tracks(in: playlist)
+        Task {
+            for song in songs {
+                if await DownloadCache.shared.cachedFileURL(for: song) == nil {
+                    _ = try? await DownloadCache.shared.localFileURL(for: song)
+                }
+            }
+        }
     }
 
     func remove(trackID: String, from playlistID: UUID) {

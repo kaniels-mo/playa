@@ -8,12 +8,34 @@ struct SearchView: View {
     @State private var results: [Track] = []
     @State private var isSearching = false
     @State private var errorMessage: String?
+    @State private var suggestions: [String] = []
+    @State private var submittedQuery = ""
+
+    private var showingSuggestions: Bool {
+        !suggestions.isEmpty
+            && !query.trimmingCharacters(in: .whitespaces).isEmpty
+            && query != submittedQuery
+    }
 
     var body: some View {
         NavigationStack {
             List {
                 if let errorMessage {
                     Text(errorMessage).foregroundStyle(.secondary).font(.footnote)
+                }
+                if showingSuggestions {
+                    Section {
+                        ForEach(suggestions, id: \.self) { suggestion in
+                            Button {
+                                query = suggestion
+                                runSearch()
+                            } label: {
+                                Label(suggestion, systemImage: "magnifyingglass")
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
                 }
                 ForEach(results) { track in
                     SearchResultRow(track: track) {
@@ -28,6 +50,18 @@ struct SearchView: View {
             .listStyle(.plain)
             .searchable(text: $query, prompt: "Search songs or artists")
             .onSubmit(of: .search) { runSearch() }
+            .task(id: query) {
+                let trimmed = query.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty, trimmed != submittedQuery else {
+                    suggestions = []
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if Task.isCancelled { return }
+                let fetched = await YouTubeDataAPI.shared.searchSuggestions(for: trimmed)
+                guard query.trimmingCharacters(in: .whitespaces) == trimmed else { return }
+                suggestions = fetched.filter { $0.lowercased() != trimmed.lowercased() }
+            }
             .overlay {
                 if isSearching { ProgressView() }
                 else if results.isEmpty && !query.isEmpty { ContentUnavailableView.search }
@@ -38,11 +72,14 @@ struct SearchView: View {
 
     private func runSearch() {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        submittedQuery = query
+        suggestions = []
         isSearching = true
         errorMessage = nil
         Task {
             do {
                 results = try await YouTubeDataAPI.shared.search(query: query)
+                player.prefetch(Array(results.prefix(3)))
             } catch YouTubeDataAPI.APIError.missingAPIKey {
                 errorMessage = "Add your YouTube Data API key in Info.plist (YOUTUBE_API_KEY) to enable search."
             } catch {
