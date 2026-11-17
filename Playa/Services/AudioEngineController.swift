@@ -347,11 +347,27 @@ final class AudioEngineController: ObservableObject {
                 let steps = max(Int(crossfadeDuration * 50), 1) // 50 Hz volume automation
                 let total = crossfadeDuration
                 for i in 0...steps {
-                    guard generation == playbackGeneration else { return }
+                    guard generation == playbackGeneration else {
+                        // Another tap superseded this fade — stop both to kill double audio.
+                        outgoing.player.stop()
+                        chain.player.stop()
+                        outgoing.player.volume = 1
+                        chain.player.volume = 1
+                        return
+                    }
                     let t = Float(i) / Float(steps)
                     outgoing.player.volume = 1 - t
                     chain.player.volume = t
                     try? await Task.sleep(nanoseconds: UInt64(total / Double(steps) * 1_000_000_000))
+                }
+                // Double-check generation after the fade; if superseded, don't leave a
+                // dangling player audible underneath the new track.
+                guard generation == playbackGeneration else {
+                    outgoing.player.stop()
+                    chain.player.stop()
+                    outgoing.player.volume = 1
+                    chain.player.volume = 1
+                    return
                 }
                 outgoing.player.stop()
                 outgoing.player.volume = 1
@@ -359,9 +375,17 @@ final class AudioEngineController: ObservableObject {
             } else if let _ = outgoingChain {
                 // Incoming reuses same chain as outgoing (rare after swap fix) — hard cut
                 if startPlayback {
+                    // Need to stop the far chain that was maybe leftover from prior crossfade
+                    let other = (chain.player === chainA.player) ? chainB : chainA
+                    other.player.stop()
+                    other.player.volume = 1
                     chain.player.play()
                 }
             } else {
+                // Hard cut — ensure the idle chain is silent.
+                let other = (chain.player === chainA.player) ? chainB : chainA
+                other.player.stop()
+                other.player.volume = 1
                 if startPlayback {
                     chain.player.play()
                 }
@@ -463,6 +487,10 @@ final class AudioEngineController: ObservableObject {
         guard generation == playbackGeneration else { return }
         if queueIndex + 1 < queue.count {
             skipToNext()
+        } else if !queue.isEmpty {
+            // Loop the playlist queue — restart from the first song.
+            queueIndex = 0
+            Task { await loadAndPlay(track: queue[0], chain: standbyChainAndSwap(), startPlayback: true) }
         } else {
             isPlaying = false
             stopDisplayLink()
@@ -493,7 +521,14 @@ final class AudioEngineController: ObservableObject {
         do {
             let localURL = try await DownloadCache.shared.localFileURL(for: nextTrack)
             // User tapped a different song while this crossfade downloaded.
-            guard generation == playbackGeneration else { return }
+            guard generation == playbackGeneration else {
+                // Superseded — ensure no dangling second voice.
+                outgoing.player.stop()
+                incoming.player.stop()
+                outgoing.player.volume = 1
+                incoming.player.volume = 1
+                return
+            }
             let file = try AVAudioFile(forReading: localURL)
             incoming.player.scheduleFile(file, at: nil) { [weak self] in
                 Task { @MainActor in self?.handleTrackFinished(generation: generation) }
@@ -512,10 +547,24 @@ final class AudioEngineController: ObservableObject {
 
             let steps = 20
             for i in 0...steps {
+                guard generation == playbackGeneration else {
+                    outgoing.player.stop()
+                    incoming.player.stop()
+                    outgoing.player.volume = 1
+                    incoming.player.volume = 1
+                    return
+                }
                 let t = Float(i) / Float(steps)
                 outgoing.player.volume = 1 - t
                 incoming.player.volume = t
                 try? await Task.sleep(nanoseconds: UInt64(crossfadeDuration / Double(steps) * 1_000_000_000))
+            }
+            guard generation == playbackGeneration else {
+                outgoing.player.stop()
+                incoming.player.stop()
+                outgoing.player.volume = 1
+                incoming.player.volume = 1
+                return
             }
             outgoing.player.stop()
             outgoing.player.volume = 1
