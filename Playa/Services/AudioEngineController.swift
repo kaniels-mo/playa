@@ -38,7 +38,7 @@ final class AudioEngineController: ObservableObject {
     /// True when the current track's file is fully in the local cache, so the
     /// pitch controls can work on it (Library > Cached songs plays this way).
     var pitchAvailableForCurrentTrack: Bool { playbackMode == .engine }
-    @Published var crossfadeDuration: TimeInterval = 3.0
+    @Published var crossfadeDuration: TimeInterval = 1.0
     @Published var isGaplessEnabled: Bool = true
 
     // MARK: Engine graph

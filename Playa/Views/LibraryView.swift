@@ -91,18 +91,16 @@ struct PlaylistDetailView: View {
         List {
             if !tracks.isEmpty {
                 Section {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         Button {
                             player.setQueue(tracks, startAt: 0)
                             if let first = tracks.first { library.recordPlay(of: first) }
                         } label: {
                             Label("Play All", systemImage: "play.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
                         }
                         .buttonStyle(.borderedProminent)
                         .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
 
                         Button {
                             let shuffled = tracks.shuffled()
@@ -110,15 +108,15 @@ struct PlaylistDetailView: View {
                             if let first = shuffled.first { library.recordPlay(of: first) }
                         } label: {
                             Label("Shuffle", systemImage: "shuffle")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
                         }
                         .buttonStyle(.bordered)
                         .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
                     }
-                    .padding(.horizontal, 4)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
+                    // Zero insets — the HStack now spans edge-to-edge, so both
+                    // buttons are perfectly centered with no left-side offset.
+                    .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
+                    .padding(.horizontal, 16)
                     .listRowBackground(Color.clear)
 
                     // Offline summary: shows how many songs in this playlist are already cached

@@ -1,25 +1,15 @@
 import SwiftUI
 
-/// The scattered, tilted photo-card wheel from the reference screenshot,
-/// made scrollable: drag horizontally and the whole fan of cards rotates
-/// through the artist list, snapping to whichever card lands closest to
-/// center. Each card also carries a small fixed "jitter" (per-artist,
-/// deterministic) so the fan looks hand-scattered rather than a perfectly
-/// even carousel — matching the reference image's loose, overlapping layout.
+/// Scattered, tilted photo-card wheel from the reference screenshot,
+/// made scrollable: drag horizontally and the whole fan rotates
+/// through the artist list, snapping to the nearest centered card.
 struct ArtistWheelView: View {
     let artists: [Artist]
     var onFocusChange: (Artist) -> Void = { _ in }
-    /// Tapping the already-focused card asks the parent to play a mix by
-    /// that artist. Tapping a side card just focuses it first.
     var onPlayArtist: (Artist) -> Void = { _ in }
 
     @State private var settledIndex: Int = 0
     @GestureState private var dragTranslation: CGFloat = 0
-    // Pair of timer pauses while the user is interacting; auto-advance only
-    // resumes after a stable idle period, otherwise the wheel would jump
-    // away from the card the user just swiped to.
-    @State private var isAutoAdvancing: Bool = true
-    @State private var idleResetTask: Task<Void, Never>?
 
     private let itemSpacing: CGFloat = 108
     private let visibleRange = 3
@@ -30,8 +20,6 @@ struct ArtistWheelView: View {
                 ZStack {
                     ForEach(visibleIndices(), id: \.self) { i in
                         let artist = artists[i]
-                        // Inverted drag: cards travel opposite the finger —
-                        // swipe right and the fan moves left (and vice versa).
                         let position = CGFloat(i - settledIndex) + dragTranslation / itemSpacing
                         ArtistWheelCard(artist: artist, isFocused: abs(position) < 0.4)
                             .modifier(WheelCardTransform(position: position, seed: seed(for: artist.id)))
@@ -43,8 +31,10 @@ struct ArtistWheelView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
                 .contentShape(Rectangle())
-                .gesture(
-                    DragGesture()
+                // High priority so the inner wheel wins over the parent
+                // vertical ScrollView when the drag is horizontal.
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 6, coordinateSpace: .local)
                         .updating($dragTranslation) { value, state, _ in state = value.translation.width }
                         .onEnded { value in settle(afterDrag: value.predictedEndTranslation.width) }
                 )
@@ -60,37 +50,19 @@ struct ArtistWheelView: View {
             }
         }
         .onAppear { if artists.indices.contains(settledIndex) { onFocusChange(artists[settledIndex]) } }
-        // Preserve the focused artist across data changes instead of
-        // snapping back to index 0 (which is "most recent"/currently playing).
-        .onChange(of: artists) { old, new in
-            guard !new.isEmpty else {
-                settledIndex = 0
-                return
-            }
-            // Keep the card the user is looking at.
-            let previousID: String? = old.indices.contains(settledIndex) ? old[settledIndex].id : nil
-            if let prevID = previousID, let idx = new.firstIndex(where: { $0.id == prevID }) {
-                // Clamp in case the list shrank
-                settledIndex = min(max(idx, 0), new.count - 1)
-            } else {
-                // First load / placeholders -> real artists: start at most recent
-                settledIndex = 0
-            }
-            if new.indices.contains(settledIndex) {
-                onFocusChange(new[settledIndex])
-            }
+        // Only clamp — never yank the wheel back to 0 when data re-orders.
+        // Preserve the swiped identity by index if possible, otherwise clamp.
+        .onChange(of: artists.map(\.id)) { oldIDs, newIDs in
+            guard !newIDs.isEmpty else { settledIndex = 0; return }
+            // If settledIndex is still valid for the new count, keep the
+            // same index so the wheel does not jump to 0 / most-recent.
+            settledIndex = min(max(settledIndex, 0), newIDs.count - 1)
+            // Note: we do NOT try to chase the renamed id to a new index —
+            // chasing re-sorts while playing which is what caused the snap.
         }
-        // Slideshow: advance only when the user has been idle for a while.
-        // Manual drag pauses it so the wheel doesn't immediately drift away
-        // from the card the user chose.
-        .onReceive(Timer.publish(every: 3.5, on: .main, in: .common).autoconnect()) { _ in
-            guard isAutoAdvancing, artists.count > 1, dragTranslation == 0 else { return }
-            let next = (settledIndex + 1) % artists.count
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
-                settledIndex = next
-            }
-            onFocusChange(artists[next])
-        }
+        // No auto-advance timer: it was the primary cause of the wheel
+        // drifting back to the most-recent / currently playing card after
+        // a manual swipe. Manual swipe now stays until the next swipe/tap.
     }
 
     private func visibleIndices() -> [Int] {
@@ -102,57 +74,38 @@ struct ArtistWheelView: View {
 
     private func settle(afterDrag predictedTranslation: CGFloat) {
         guard !artists.isEmpty else { return }
-        // Sign matches the inverted drag direction above.
-        let indexDelta = Int((predictedTranslation / itemSpacing).rounded())
+        // Swipe left (negative) => next card (increase index)
+        let indexDelta = Int((-predictedTranslation / itemSpacing).rounded())
         let newIndex = min(max(settledIndex + indexDelta, 0), artists.count - 1)
-        pauseAutoAdvance()
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.82)) {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
             settledIndex = newIndex
         }
         onFocusChange(artists[newIndex])
     }
 
     private func select(_ index: Int) {
-        pauseAutoAdvance()
         withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) { settledIndex = index }
         onFocusChange(artists[index])
     }
 
-    private func pauseAutoAdvance() {
-        isAutoAdvancing = false
-        idleResetTask?.cancel()
-        idleResetTask = Task {
-            try? await Task.sleep(nanoseconds: 8_000_000_000) // 8s idle before auto-advance resumes
-            guard !Task.isCancelled else { return }
-            await MainActor.run { isAutoAdvancing = true }
-        }
-    }
-
-    /// Deterministic 0...1 pseudo-random value per artist ID, used to jitter
-    /// each card's position/rotation slightly without it changing on scroll.
     private func seed(for id: String) -> Double {
         Double(abs(id.hashValue % 1000)) / 1000.0
     }
 }
 
-/// Positions a card along the wheel: `position` is continuous (0 = centered
-/// under the finger/focus point, negative = to the left, positive = right).
 private struct WheelCardTransform: ViewModifier {
     let position: CGFloat
     let seed: Double
-
     func body(content: Content) -> some View {
         let clamped = min(max(position, -3.4), 3.4)
         let jitterX = CGFloat(seed - 0.5) * 16
         let jitterY = CGFloat(seed - 0.5) * 30
         let jitterRotation = CGFloat(seed - 0.5) * 9
-
         let x = clamped * 108 + jitterX
         let y = abs(clamped) * 24 + jitterY
         let rotation = clamped * -11 + jitterRotation
         let scale = max(0.6, 1.08 - abs(clamped) * 0.16)
         let opacity = max(0.22, 1 - abs(clamped) * 0.3)
-
         content
             .rotationEffect(.degrees(rotation))
             .scaleEffect(scale)
@@ -164,7 +117,6 @@ private struct WheelCardTransform: ViewModifier {
 private struct ArtistWheelCard: View {
     let artist: Artist
     let isFocused: Bool
-
     var body: some View {
         AsyncImage(url: artist.thumbnailURL) { phase in
             switch phase {
@@ -176,8 +128,6 @@ private struct ArtistWheelCard: View {
                 placeholder.overlay(ProgressView().tint(.white))
             }
         }
-        // Slightly larger than the previous 108x140 to give the "For you"
-        // cards more presence.
         .frame(width: 128, height: 168)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(alignment: .bottom) {
@@ -197,7 +147,6 @@ private struct ArtistWheelCard: View {
         )
         .shadow(color: .black.opacity(0.5), radius: isFocused ? 14 : 6, y: 8)
     }
-
     private var placeholder: some View {
         RoundedRectangle(cornerRadius: 20, style: .continuous)
             .fill(Color(.sRGB, red: 0.16, green: 0.16, blue: 0.19, opacity: 1))
