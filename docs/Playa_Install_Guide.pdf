@@ -1,0 +1,102 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+5 0 obj
+<< /Length 5608 >>
+stream
+BT /F1 16 Tf 40 780 Td (Playa - Install from Desktop to iPhone ^Windows^) Tj ET
+BT /F1 8 Tf 40 750 Td (A personal, sideload-only iOS music player - background audio, lock-screen controls, pitch shift) Tj ET
+BT /F1 7.5 Tf 40 730 Td (A personal sideload-only music player. Background audio, lock-screen) Tj ET
+BT /F1 7.5 Tf 40 721 Td (controls, and pitch shift all work with a free Apple ID.) Tj ET
+BT /F1 7.5 Tf 40 712 Td () Tj ET
+BT /F1 7.5 Tf 40 703 Td (PREREQUISITES) Tj ET
+BT /F1 7.5 Tf 40 694 Td (- Windows 10/11 PC) Tj ET
+BT /F1 7.5 Tf 40 685 Td (- iPhone \(iOS 17+\)) Tj ET
+BT /F1 7.5 Tf 40 676 Td (- USB cable) Tj ET
+BT /F1 7.5 Tf 40 667 Td (- Free Apple ID \(secondary is fine\)) Tj ET
+BT /F1 7.5 Tf 40 658 Td (- GitHub account + repo pushed: https://github.com/kaniels-mo/playa) Tj ET
+BT /F1 7.5 Tf 40 649 Td (- iTunes or iCloud for Windows \(Apple site, not Store\) + Sideloadly) Tj ET
+BT /F1 7.5 Tf 40 640 Td () Tj ET
+BT /F1 7.5 Tf 40 631 Td (HOW INSTALLING WORKS) Tj ET
+BT /F1 7.5 Tf 40 622 Td (Xcode is macOS-only. On Windows the flow is: GitHub Actions \(macOS) Tj ET
+BT /F1 7.5 Tf 40 613 Td (runner\) builds an unsigned .ipa -> you download it on Windows ->) Tj ET
+BT /F1 7.5 Tf 40 604 Td (Sideloadly re-signs with your Apple ID and installs over USB.) Tj ET
+BT /F1 7.5 Tf 40 595 Td () Tj ET
+BT /F1 7.5 Tf 40 586 Td (STEP 1 - One-time GitHub setup \(if not done\)) Tj ET
+BT /F1 7.5 Tf 40 577 Td (1. Repo: https://github.com/kaniels-mo/playa \(private ok\)) Tj ET
+BT /F1 7.5 Tf 40 568 Td (2. Get a YouTube Data API v3 key: console.cloud.google.com >) Tj ET
+BT /F1 7.5 Tf 40 559 Td (   enable 'YouTube Data API v3' > Create key \(free, no billing\).) Tj ET
+BT /F1 7.5 Tf 40 550 Td (3. Add secret: repo > Settings > Secrets and variables > Actions >) Tj ET
+BT /F1 7.5 Tf 40 541 Td (   New secret, name YOUTUBE_API_KEY, value = your key.) Tj ET
+BT /F1 7.5 Tf 40 532 Td (   Without it Search fails; playback still works.) Tj ET
+BT /F1 7.5 Tf 40 523 Td (4. Edit project.yml: change com.yourname.playa to your reverse domain,) Tj ET
+BT /F1 7.5 Tf 40 514 Td (   e.g. com.hakim.playa, push to main.) Tj ET
+BT /F1 7.5 Tf 40 505 Td () Tj ET
+BT /F1 7.5 Tf 40 496 Td (STEP 2 - Build the .ipa \(no Mac needed\)) Tj ET
+BT /F1 7.5 Tf 40 487 Td (1. GitHub > Actions tab > 'Build unsigned IPA' > Run workflow) Tj ET
+BT /F1 7.5 Tf 40 478 Td (   \(or just push to main\). Wait ~5 min.) Tj ET
+BT /F1 7.5 Tf 40 469 Td (2. Open the finished run > Artifacts > Download Playa-unsigned-ipa) Tj ET
+BT /F1 7.5 Tf 40 460 Td (   \(zip\). Unzip to get Playa-unsigned.ipa.) Tj ET
+BT /F1 7.5 Tf 40 451 Td (   That hash e7f6e4e is 'Stream latency, offline badges, storage,) Tj ET
+BT /F1 7.5 Tf 40 442 Td (   lock-screen fix'.) Tj ET
+BT /F1 7.5 Tf 40 433 Td (3. If a run failed \(never-compiled code in YouTubeStreamService\),) Tj ET
+BT /F1 7.5 Tf 40 424 Td (   open the log, fix the Swift error on Windows, push again.) Tj ET
+BT /F1 7.5 Tf 40 415 Td () Tj ET
+BT /F1 7.5 Tf 40 406 Td (STEP 3 - Install on iPhone from Windows) Tj ET
+BT /F1 7.5 Tf 40 397 Td (1. Install iTunes or iCloud for Windows from apple.com \(NOT Store\).) Tj ET
+BT /F1 7.5 Tf 40 388 Td (   This provides the USB drivers Sideloadly needs.) Tj ET
+BT /F1 7.5 Tf 40 379 Td (2. Install Sideloadly: https://sideloadly.io/) Tj ET
+BT /F1 7.5 Tf 40 370 Td (3. Plug in iPhone, tap Trust on iPhone when prompted.) Tj ET
+BT /F1 7.5 Tf 40 361 Td (4. Drag Playa-unsigned.ipa onto Sideloadly, enter Apple ID, Start.) Tj ET
+BT /F1 7.5 Tf 40 352 Td (5. On iPhone: Settings > General > VPN & Device Management >) Tj ET
+BT /F1 7.5 Tf 40 343 Td (   Trust your developer certificate. Launch Playa.) Tj ET
+BT /F1 7.5 Tf 40 334 Td () Tj ET
+BT /F1 7.5 Tf 40 325 Td (Sideloading limits \(Free Apple ID\)) Tj ET
+BT /F1 7.5 Tf 40 316 Td (- App valid 7 days, then re-run Sideloadly \(auto-refresh helps\).) Tj ET
+BT /F1 7.5 Tf 40 307 Td (- Max 3 sideloaded apps at once.) Tj ET
+BT /F1 7.5 Tf 40 298 Td (- Background Modes > Audio survives re-signing: UIBackgroundModes) Tj ET
+BT /F1 7.5 Tf 40 289 Td (  is in the bundle, not a restricted entitlement, so locked playback,) Tj ET
+BT /F1 7.5 Tf 40 280 Td (  lock-screen card \(MPNowPlayingInfoCenter\), and AVAudioUnitTimePitch) Tj ET
+BT /F1 7.5 Tf 40 271 Td (  pitch all work.) Tj ET
+BT /F1 7.5 Tf 40 262 Td () Tj ET
+BT /F1 7.5 Tf 40 253 Td (If You Get a Paid Developer Account \($99/yr\)) Tj ET
+BT /F1 7.5 Tf 40 244 Td (- Validity becomes 1 year and unlimited apps. Update bundle ID/team) Tj ET
+BT /F1 7.5 Tf 40 235 Td (  in project.yml and build with ExportOptions.plist for App Store) Tj ET
+BT /F1 7.5 Tf 40 226 Td (  or Development distribution - no source changes needed.) Tj ET
+BT /F1 7.5 Tf 40 217 Td () Tj ET
+BT /F1 7.5 Tf 40 208 Td (QUICK TROUBLE SHOOTING) Tj ET
+BT /F1 7.5 Tf 40 199 Td (- 'No Xcode project yet' on Windows is expected - CI generates it via) Tj ET
+BT /F1 7.5 Tf 40 190 Td (  XcodeGen, you never open Xcode on Windows.) Tj ET
+BT /F1 7.5 Tf 40 181 Td (- Search shows 'missing API key' -> check YOUTUBE_API_KEY secret.) Tj ET
+BT /F1 7.5 Tf 40 172 Td (- Lock-screen buttons greyed out -> re-install so the latest) Tj ET
+BT /F1 7.5 Tf 40 163 Td (  NowPlayingManager \(retained remoteTargets + isEnabled = true\) lands.) Tj ET
+BT /F1 7.5 Tf 40 154 Td (- Deleting the app purges Library/Caches/PlayaAudioCache/*.m4a and) Tj ET
+BT /F1 7.5 Tf 40 145 Td (  Documents/library.json - reinstall starts empty.) Tj ET
+BT /F1 7.5 Tf 40 136 Td () Tj ET
+BT /F1 7.5 Tf 40 127 Td (Repo: https://github.com/kaniels-mo/playa \(main e7f6e4e\)) Tj ET
+BT /F1 7.5 Tf 40 118 Td (Guide generated locally - no external tools needed.) Tj ET
+endstream
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000311 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+5971
+%%EOF
