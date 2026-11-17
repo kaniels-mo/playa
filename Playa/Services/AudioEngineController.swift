@@ -217,6 +217,9 @@ final class AudioEngineController: ObservableObject {
         if playbackMode == .streaming {
             streamPlayer.seek(to: CMTime(seconds: time, preferredTimescale: 600))
             currentTime = time
+            // Fast-forwarding a streamed track must still arm the crossfade
+            // — otherwise a seek to near the end leaves the user with a hard cut.
+            scheduleGaplessLookahead(generation: playbackGeneration)
             return
         }
         guard let file = currentFile else { return }
@@ -228,13 +231,21 @@ final class AudioEngineController: ObservableObject {
         activeChain.player.stop()
         let framePosition = AVAudioFramePosition(time * sampleRate)
         let remainingFrames = AVAudioFrameCount(max(file.length - framePosition, 0))
-        guard remainingFrames > 0 else { return }
+        guard remainingFrames > 0 else {
+            // Seeking to the very end — immediately crossfade to next.
+            handleTrackFinished(generation: generation)
+            return
+        }
         activeChain.player.scheduleSegment(file, startingFrame: framePosition, frameCount: remainingFrames, at: nil) { [weak self] in
             Task { @MainActor in self?.handleTrackFinished(generation: generation) }
         }
         currentTime = time
         seekOffset = time
         if isPlaying { activeChain.player.play() }
+        // Re-arm the lookahead for the new position so a fast-forward still
+        // crossfades — the old DispatchQueue timer was keyed to the original
+        // start and its generation is now stale.
+        scheduleGaplessLookahead(generation: generation)
     }
 
     private func standbyChainAndSwap() -> Chain {
@@ -500,11 +511,32 @@ final class AudioEngineController: ObservableObject {
     /// Fires ~`crossfadeDuration` seconds before the current track ends: pre-loads
     /// the next track into the standby chain and cross-fades main-mixer volume
     /// between the two chains so there's no silence gap between songs.
+    /// Called on track load and on every seek so a fast-forward to near the
+    /// end still triggers the fade (delay is remaining time, not absolute).
     private func scheduleGaplessLookahead(generation: Int) {
-        guard isGaplessEnabled, queueIndex + 1 < queue.count, duration > crossfadeDuration else { return }
-        let delay = max(duration - crossfadeDuration, 0)
+        guard isGaplessEnabled, queueIndex + 1 < queue.count, duration > crossfadeDuration, duration > 0 else { return }
+        // Remaining time until the end from *now*, discounted for the fade window.
+        // After a seek currentTime is the new position, so this correctly shrinks
+        // the wait and may be 0 => immediate crossfade.
+        let remaining = max(duration - max(currentTime, 0), 0)
+        guard remaining > crossfadeDuration else {
+            // Already inside the fade window (e.g. slider dragged to the last
+            // second) — crossfade immediately rather than waiting for the
+            // natural end-of-track hard cut.
+            if isPlaying {
+                Task { await self.crossfadeToNext() }
+            }
+            return
+        }
+        let delay = max(remaining - crossfadeDuration, 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.isPlaying, generation == self.playbackGeneration else { return }
+            // Re-validate remaining — a second seek may have re-armed with a
+            // later generation, in which case this stale timer bails.
+            guard self.currentTime + self.crossfadeDuration >= self.duration - 0.05 else {
+                self.scheduleGaplessLookahead(generation: self.playbackGeneration)
+                return
+            }
             Task { await self.crossfadeToNext() }
         }
     }
