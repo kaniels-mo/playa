@@ -24,11 +24,13 @@ final class NowPlayingManager {
     var onRemoteCommand: ((RemoteCommand) -> Void)?
 
     private var artworkCache: [String: MPMediaItemArtwork] = [:]
-    // Targets returned by MPRemoteCommandCenter addTarget must be retained,
+    // Tokens returned by MPRemoteCommandCenter addTarget must be retained,
     // otherwise they are deallocated immediately and lock-screen commands stop
     // firing. Previously these return values were discarded, which caused
     // the pause/play buttons to appear unresponsive when locked.
-    private var remoteTargets: [NSObjectProtocol] = []
+    // Stored as AnyObject to be robust across iOS versions where the return
+    // type is opaque.
+    private var remoteTargets: [AnyObject] = []
 
     private init() {
         configureRemoteCommandCenter()
@@ -82,31 +84,31 @@ final class NowPlayingManager {
         center.stopCommand.isEnabled = false
 
         // Retain each target token — discarding it releases the target.
-        let playToken: NSObjectProtocol = center.playCommand.addTarget { [weak self] _ in
+        let playToken = center.playCommand.addTarget { [weak self] _ in
             DispatchQueue.main.async { self?.onRemoteCommand?(.play) }
             return .success
-        }
-        let pauseToken: NSObjectProtocol = center.pauseCommand.addTarget { [weak self] _ in
+        } as AnyObject
+        let pauseToken = center.pauseCommand.addTarget { [weak self] _ in
             DispatchQueue.main.async { self?.onRemoteCommand?(.pause) }
             return .success
-        }
-        let toggleToken: NSObjectProtocol = center.togglePlayPauseCommand.addTarget { [weak self] _ in
+        } as AnyObject
+        let toggleToken = center.togglePlayPauseCommand.addTarget { [weak self] _ in
             DispatchQueue.main.async { self?.onRemoteCommand?(.toggle) }
             return .success
-        }
-        let nextToken: NSObjectProtocol = center.nextTrackCommand.addTarget { [weak self] _ in
+        } as AnyObject
+        let nextToken = center.nextTrackCommand.addTarget { [weak self] _ in
             DispatchQueue.main.async { self?.onRemoteCommand?(.next) }
             return .success
-        }
-        let prevToken: NSObjectProtocol = center.previousTrackCommand.addTarget { [weak self] _ in
+        } as AnyObject
+        let prevToken = center.previousTrackCommand.addTarget { [weak self] _ in
             DispatchQueue.main.async { self?.onRemoteCommand?(.previous) }
             return .success
-        }
-        let seekToken: NSObjectProtocol = center.changePlaybackPositionCommand.addTarget { [weak self] event in
+        } as AnyObject
+        let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             DispatchQueue.main.async { self?.onRemoteCommand?(.seek(event.positionTime)) }
             return .success
-        }
+        } as AnyObject
         remoteTargets = [playToken, pauseToken, toggleToken, nextToken, prevToken, seekToken]
     }
 
