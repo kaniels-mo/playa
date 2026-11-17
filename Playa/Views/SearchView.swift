@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct SearchView: View {
     @EnvironmentObject var library: LibraryStore
@@ -95,6 +96,7 @@ private struct SearchResultRow: View {
     let onPlay: () -> Void
     let onAddToPlaylist: (UUID) -> Void
     @EnvironmentObject var library: LibraryStore
+    @State private var isDownloaded: Bool = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -105,10 +107,28 @@ private struct SearchResultRow: View {
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.subheadline).lineLimit(1)
-                Text(track.artistName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 4) {
+                    Text(track.title).font(.subheadline).lineLimit(1)
+                    if isDownloaded {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(.green)
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text(track.artistName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if isDownloaded {
+                        Text("• Offline").font(.caption2.weight(.medium)).foregroundStyle(.green)
+                    }
+                }
             }
             Spacer()
+
+            if isDownloaded {
+                Image(systemName: "internaldrive.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
 
             Menu {
                 Button("Play", systemImage: "play.fill", action: onPlay)
@@ -127,5 +147,11 @@ private struct SearchResultRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onPlay)
+        .task {
+            isDownloaded = DownloadCache.shared.isDownloaded(trackID: track.id)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .downloadCacheDidUpdate)) { _ in
+            isDownloaded = DownloadCache.shared.isDownloaded(trackID: track.id)
+        }
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct NowPlayingView: View {
     @EnvironmentObject var player: AudioEngineController
@@ -30,9 +31,19 @@ struct NowPlayingView: View {
             .shadow(radius: 16, y: 10)
 
             VStack(spacing: 4) {
-                Text(player.currentTrack?.title ?? "Nothing playing")
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(player.currentTrack?.title ?? "Nothing playing")
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                    if let id = player.currentTrack?.id, DownloadCache.shared.isDownloaded(trackID: id) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                        Text("Offline")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.green)
+                    }
+                }
                 Text(player.currentTrack?.artistName ?? " ")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)

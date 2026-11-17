@@ -11,6 +11,11 @@ struct PlayaApp: App {
         // an active audio playback session — this is what keeps audio (and the
         // lock-screen transport controls) alive after the screen locks.
         NowPlayingManager.shared.configureAudioSession()
+        // Wire the command routing now (before the first StateObject) so the
+        // very first lock-screen tap is never missed. AudioEngineController's
+        // init also assigns this, but doing it early closes the race where
+        // NowPlayingManager was created before the player.
+        NowPlayingManager.shared.refreshCommandEnablement()
     }
 
     var body: some Scene {

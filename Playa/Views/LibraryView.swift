@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 struct LibraryView: View {
     @EnvironmentObject var library: LibraryStore
@@ -59,6 +60,7 @@ private enum LibraryDestination: Hashable {
 struct PlaylistDetailView: View {
     @EnvironmentObject var library: LibraryStore
     @EnvironmentObject var player: AudioEngineController
+    @State private var downloadedIDs: Set<String> = []
 
     var playlist: Playlist?
     var title: String?
@@ -81,6 +83,8 @@ struct PlaylistDetailView: View {
         if let playlist { return library.tracks(in: playlist) }
         return []
     }
+
+    private var downloadedCount: Int { tracks.filter { downloadedIDs.contains($0.id) }.count }
 
     var body: some View {
         List {
@@ -108,6 +112,24 @@ struct PlaylistDetailView: View {
                     }
                     .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
                     .listRowBackground(Color.clear)
+
+                    // Offline summary: shows how many songs in this playlist are already cached
+                    HStack(spacing: 6) {
+                        Image(systemName: downloadedCount > 0 ? "cloud.and.arrow.down" : "cloud")
+                            .font(.caption)
+                            .foregroundStyle(downloadedCount > 0 ? .green : .secondary)
+                        Text(downloadedCount == 0
+                            ? "No songs downloaded yet — play one to cache it for offline use"
+                            : "\(downloadedCount) of \(tracks.count) downloaded for offline")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if downloadedCount > 0 {
+                            Text("\(downloadedCount) offline")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.green)
+                        }
+                    }
                 }
             }
             ForEach(tracks) { track in
@@ -119,8 +141,41 @@ struct PlaylistDetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title).lineLimit(1)
-                        Text(track.artistName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(track.title).lineLimit(1)
+                            // Offline badge — appears immediately when a track is in the cache
+                            if downloadedIDs.contains(track.id) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.green)
+                                    .help("Downloaded — available offline")
+                            }
+                        }
+                        HStack(spacing: 4) {
+                            Text(track.artistName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if downloadedIDs.contains(track.id) {
+                                Text("•").font(.caption2).foregroundStyle(.tertiary)
+                                HStack(spacing: 2) {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.caption2)
+                                    Text("Offline")
+                                }
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.green)
+                            }
+                        }
+                    }
+                    Spacer()
+
+                    // Download state icon (trailing)
+                    if downloadedIDs.contains(track.id) {
+                        Image(systemName: "internaldrive.fill")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    } else {
+                        Image(systemName: "cloud")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
                     }
                 }
                 .contentShape(Rectangle())
@@ -131,6 +186,19 @@ struct PlaylistDetailView: View {
             }
         }
         .navigationTitle(title ?? playlist?.name ?? "Playlist")
+        .task {
+            await refreshDownloaded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .downloadCacheDidUpdate)) { _ in
+            Task { await refreshDownloaded() }
+        }
+    }
+
+    private func refreshDownloaded() async {
+        let ids = await DownloadCache.shared.cachedTrackIDs()
+        await MainActor.run {
+            downloadedIDs = Set(ids)
+        }
     }
 }
 

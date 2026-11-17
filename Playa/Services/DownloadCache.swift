@@ -4,8 +4,16 @@ import Foundation
 /// needed. AVAudioEngine needs a local file to schedule buffers from (it can't
 /// read directly off an HTTP stream the way AVPlayer can), so every track is
 /// fetched to disk before playback — this doubles as offline caching for free.
+extension Notification.Name {
+    static let downloadCacheDidUpdate = Notification.Name("downloadCacheDidUpdate")
+}
+
 actor DownloadCache {
     static let shared = DownloadCache()
+
+    // Monotonic token so UI observers can refresh cached state when files
+    // appear/disappear. Posted on the main actor via NotificationCenter.
+    private var cacheVersion: UInt64 = 0
 
     enum CacheError: Error, LocalizedError {
         case downloadFailed
@@ -48,7 +56,10 @@ actor DownloadCache {
         }
         inFlight[track.id] = task
         defer { inFlight[track.id] = nil }
-        return try await task.value
+        let result = try await task.value
+        cacheVersion += 1
+        NotificationCenter.default.post(name: .downloadCacheDidUpdate, object: nil)
+        return result
     }
 
     /// The fully downloaded cache file for a track, if it exists. A non-nil
@@ -69,6 +80,57 @@ actor DownloadCache {
     func evictCachedStream(for track: Track) {
         let cached = cacheDirectory.appendingPathComponent("\(track.id).m4a")
         try? FileManager.default.removeItem(at: cached)
+        cacheVersion += 1
+        NotificationCenter.default.post(name: .downloadCacheDidUpdate, object: nil)
+    }
+
+    // MARK: - Size / offline introspection
+
+    /// File size for a single cached track in bytes, or nil if not downloaded.
+    func cachedFileSize(for trackID: String) -> Int64? {
+        let url = cacheDirectory.appendingPathComponent("\(trackID).m4a")
+        guard FileManager.default.fileExists(atPath: url.path),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber else { return nil }
+        return size.int64Value
+    }
+
+    /// Total size of all cached .m4a files in bytes.
+    func totalCacheSize() -> Int64 {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: cacheDirectory, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        return files.filter { $0.pathExtension == "m4a" }.reduce(Int64(0)) { partial, url in
+            let vals = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            return partial + Int64(vals)
+        }
+    }
+
+    /// Number of files and total bytes for Settings display.
+    func cacheStats() -> (fileCount: Int, totalBytes: Int64) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: cacheDirectory, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]
+        ) else { return (0, 0) }
+        let m4a = files.filter { $0.pathExtension == "m4a" }
+        let bytes = m4a.reduce(Int64(0)) { partial, url in
+            let vals = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            return partial + Int64(vals)
+        }
+        return (m4a.count, bytes)
+    }
+
+    /// Synchronous check usable from a View's onAppear — wraps the async actor
+    /// hop with a lightweight file-exists test (same path as cachedFileURL).
+    nonisolated func isDownloaded(trackID: String) -> Bool {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("PlayaAudioCache", isDirectory: true)
+        return FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(trackID).m4a").path)
+    }
+
+    /// Cached file URLs for all downloaded tracks (for Settings / offline list).
+    func allCachedFileURLs() -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            .filter { $0.pathExtension == "m4a" }
     }
 
     /// Downloads a stream to disk, in parallel byte-range chunks when the
@@ -93,8 +155,10 @@ actor DownloadCache {
         let rangeSupported = probeHTTP?.statusCode == 206 && total > 0
 
         let assembled: URL
-        if rangeSupported && total >= 2_000_000 {
-            assembled = try await downloadInChunks(url: url, total: total, chunkCount: 6, onProgress: onProgress)
+        if rangeSupported && total >= 1_000_000 {
+            // 8 parallel chunks ~ 2x faster on throttled hosts vs single stream.
+            // Lower threshold brings chunked speed to shorter songs too.
+            assembled = try await downloadInChunks(url: url, total: total, chunkCount: 8, onProgress: onProgress)
         } else {
             assembled = try await downloadWhole(url: url)
             onProgress?(1.0)
@@ -178,5 +242,7 @@ actor DownloadCache {
         if let files = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
             files.forEach { try? FileManager.default.removeItem(at: $0) }
         }
+        cacheVersion += 1
+        NotificationCenter.default.post(name: .downloadCacheDidUpdate, object: nil)
     }
 }

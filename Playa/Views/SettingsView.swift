@@ -1,11 +1,35 @@
 import SwiftUI
+import Combine
 
 struct SettingsView: View {
     @EnvironmentObject var player: AudioEngineController
     @State private var sleepTimerMinutes: Int?
     @State private var sleepTimerTask: Task<Void, Never>?
+    @State private var fileCount: Int = 0
+    @State private var totalBytes: Int64 = 0
 
     private let sleepOptions = [5, 15, 30, 45, 60]
+
+    private var storageSummary: String {
+        fileCount == 0 ? "None" : "\(fileCount) songs"
+    }
+
+    private func byteCountString(_ bytes: Int64) -> String {
+        if bytes == 0 { return "0 MB" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.includesUnit = true
+        return formatter.string(fromByteCount: bytes)
+    }
+
+    private func refreshStorage() async {
+        let stats = await DownloadCache.shared.cacheStats()
+        await MainActor.run {
+            fileCount = stats.fileCount
+            totalBytes = stats.totalBytes
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -43,8 +67,17 @@ struct SettingsView: View {
                 }
 
                 Section("Storage") {
+                    // Live cache size — answers "how big is the storage?"
+                    LabeledContent("Cached songs") { Text(storageSummary) }
+                    LabeledContent("Cache size") { Text(byteCountString(totalBytes)) }
+                    Text("Each song is ~1–4 MB (128 kbps AAC). Caches folder is evictable by iOS under storage pressure.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Button("Free up cached streams", role: .destructive) {
-                        Task { await DownloadCache.shared.clearStreamCache() }
+                        Task {
+                            await DownloadCache.shared.clearStreamCache()
+                            await refreshStorage()
+                        }
                     }
                 }
 
@@ -56,6 +89,10 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task { await refreshStorage() }
+            .onReceive(NotificationCenter.default.publisher(for: .downloadCacheDidUpdate)) { _ in
+                Task { await refreshStorage() }
+            }
         }
     }
 

@@ -58,6 +58,7 @@ final class AudioEngineController: ObservableObject {
     // range requests; pitch is unavailable there by design.
     private let streamPlayer = AVPlayer()
     private var streamEndObserver: NSObjectProtocol?
+    private var itemStatusObserver: NSKeyValueObservation?
     private var queuePrefersEngine = false
 
     private var displayLink: Timer?
@@ -157,12 +158,14 @@ final class AudioEngineController: ObservableObject {
     }
 
     func play() {
+        NowPlayingManager.shared.ensureSessionForPlayback()
         if playbackMode == .streaming {
             streamPlayer.play()
             if playbackRate != 1.0 { streamPlayer.rate = playbackRate }
             isPlaying = true
             startDisplayLink()
             NowPlayingManager.shared.update(track: currentTrack, isPlaying: true, currentTime: currentTime, duration: duration)
+            NowPlayingManager.shared.refreshCommandEnablement()
             return
         }
         guard currentFile != nil else { return }
@@ -170,6 +173,7 @@ final class AudioEngineController: ObservableObject {
         isPlaying = true
         startDisplayLink()
         NowPlayingManager.shared.update(track: currentTrack, isPlaying: true, currentTime: currentTime, duration: duration)
+        NowPlayingManager.shared.refreshCommandEnablement()
     }
 
     func pause() {
@@ -329,27 +333,65 @@ final class AudioEngineController: ObservableObject {
     /// Warms the signed-URL cache for likely next taps (search results, the
     /// next song in the queue) so tapping them skips stream resolution —
     /// usually the slowest part of starting a stream.
+    /// Uses unstructured tasks with .userInitiated priority so they run
+    /// ahead of the tap handler instead of competing with it.
     func prefetch(_ tracks: [Track]) {
         for track in tracks.prefix(3) {
-            Task { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id) }
+            Task(priority: .userInitiated) { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id) }
+        }
+        // Also warm the download cache in the background once the URL is
+        // resolved, so the next tap→play finds the file locally.
+        Task(priority: .utility) {
+            for track in tracks.prefix(3) {
+                _ = try? await DownloadCache.shared.localFileURL(for: track)
+            }
         }
     }
 
     private func prefetchNextInQueue() {
         guard queueIndex + 1 < queue.count else { return }
         let next = queue[queueIndex + 1]
-        Task { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: next.id) }
+        Task(priority: .userInitiated) { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: next.id) }
+        // Background warm the file so gapless/crossfade never waits on a
+        // cold download. AVAudioEngine needs a local file, not a URL.
+        Task(priority: .utility) { _ = try? await DownloadCache.shared.localFileURL(for: next) }
     }
 
     private func startStreaming(url: URL, track: Track, generation: Int, startPlayback: Bool) {
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 1.0
+        // Aggressive low-latency buffer: start as soon as a few hundred ms
+        // are fetched instead of waiting for AVPlayer's default forward
+        // buffer (~10 s). Small value = fastest time-to-first-tone.
+        item.preferredForwardBufferDuration = 0.5
+        item.preferredPeakBitRate = 0  // let AVFoundation negotiate
         streamEndObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
             object: item,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in self?.handleTrackFinished(generation: generation) }
+        }
+        // Observe item status to surface buffering quickly instead of
+        // waiting for the 0.5s display-link tick. Retain the observation
+        // until the next item replaces it.
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            DispatchQueue.main.async {
+                guard let self, self.playbackGeneration == generation else { return }
+                switch item.status {
+                case .readyToPlay:
+                    self.isBuffering = false
+                    self.bufferingProgress = nil
+                    if startPlayback, !self.isPlaying {
+                        self.isPlaying = true
+                        self.startDisplayLink()
+                    }
+                case .failed:
+                    self.isBuffering = false
+                    self.playbackError = "Streaming failed: \(item.error?.localizedDescription ?? "unknown error")"
+                @unknown default: break
+                }
+            }
         }
         streamPlayer.replaceCurrentItem(with: item)
         duration = track.duration
