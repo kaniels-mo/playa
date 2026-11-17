@@ -41,14 +41,16 @@ final class NowPlayingManager {
         do {
             let session = AVAudioSession.sharedInstance()
             // .playback keeps audio alive in background and exposes the Now
-            // Playing surface. Options allow Bluetooth and AirPlay routing and
-            // let other audio apps know we deactivated.
+            // Playing surface. Include HFP + A2DP + CarAudio so AirPods
+            // AVRCP play/pause (and lock-screen) stay attached; HFP alone
+            // is the most common missing bit for AirPods not responding.
             try session.setCategory(
                 .playback,
                 mode: .default,
-                options: [.allowBluetooth, .allowBluetoothA2DP]
+                options: [.allowBluetooth, .allowBluetoothA2DP, .allowBluetoothHFP, .allowAirPlay]
             )
             try session.setActive(true, options: [.notifyOthersOnDeactivation])
+            session.setPreferredSampleRate(44100, error: nil)
         } catch {
             print("Playa: failed to configure audio session: \(error)")
         }
@@ -66,6 +68,30 @@ final class NowPlayingManager {
                 Self.shared.refreshCommandEnablement()
             }
         }
+        // AirPods / Bluetooth route changes disable remote commands until
+        // re-enabled. Also keeps AVRCP attached when headphones connect mid-song.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let self else { return }
+            // Re-enable always after a route change
+            self.refreshCommandEnablement()
+            // If we just moved to Bluetooth and are playing, keep Now Playing fresh
+            DispatchQueue.main.async {
+                self.refreshCommandEnablement()
+            }
+        }
+        // AirPods double-tap / force-click is delivered as a silenced hint
+        // on newer iOS — treat it as toggle so double-tap pauses/resumes.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.silenceSecondaryAudioHintNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.onRemoteCommand?(.toggle)
+            }
+        }
     }
 
     private func configureRemoteCommandCenter() {
@@ -73,15 +99,22 @@ final class NowPlayingManager {
         // Explicitly enable every command. On some iOS versions commands
         // default to disabled after a fresh install if never explicitly
         // enabled, which leaves the lock-screen buttons greyed out.
+        // AirPods use togglePlayPause for stem double-tap; enabling it
+        // along with explicit play/pause keeps AVRCP reliable.
         center.playCommand.isEnabled = true
         center.pauseCommand.isEnabled = true
         center.togglePlayPauseCommand.isEnabled = true
         center.nextTrackCommand.isEnabled = true
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
-        center.skipForwardCommand.isEnabled = false
-        center.skipBackwardCommand.isEnabled = false
+        center.skipForwardCommand.isEnabled = true
+        center.skipBackwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [15]
         center.stopCommand.isEnabled = false
+        // Keep the command that AirPods use for double-tap reliably enabled;
+        // iOS may disable it after a route change if a Now Playing item is stale.
+        center.togglePlayPauseCommand.preferredTitle = "Play/Pause"
 
         // Retain each target token — discarding it releases the target.
         let playToken = center.playCommand.addTarget { [weak self] _ in
@@ -104,12 +137,22 @@ final class NowPlayingManager {
             DispatchQueue.main.async { self?.onRemoteCommand?(.previous) }
             return .success
         } as AnyObject
+        // AirPods use skipForward/skipBackward for triple/double-stem gestures on some firmware;
+        // route them to next/prev so triple-tap skips.
+        let skipFwdToken = center.skipForwardCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.onRemoteCommand?(.next) }
+            return .success
+        } as AnyObject
+        let skipBwdToken = center.skipBackwardCommand.addTarget { [weak self] _ in
+            DispatchQueue.main.async { self?.onRemoteCommand?(.previous) }
+            return .success
+        } as AnyObject
         let seekToken = center.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
             DispatchQueue.main.async { self?.onRemoteCommand?(.seek(event.positionTime)) }
             return .success
         } as AnyObject
-        remoteTargets = [playToken, pauseToken, toggleToken, nextToken, prevToken, seekToken]
+        remoteTargets = [playToken, pauseToken, toggleToken, nextToken, prevToken, skipFwdToken, skipBwdToken, seekToken]
     }
 
     func refreshCommandEnablement() {
@@ -120,15 +163,24 @@ final class NowPlayingManager {
         center.nextTrackCommand.isEnabled = true
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
+        center.skipForwardCommand.isEnabled = true
+        center.skipBackwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [15]
     }
 
     /// Call immediately before starting playback so the lock screen has a
     /// fresh session even if iOS had deactivated it.
+    /// Called on every play so AirPods AVRCP stays attached.
     func ensureSessionForPlayback() {
         do {
             let session = AVAudioSession.sharedInstance()
             if session.category != .playback {
-                try session.setCategory(.playback, mode: .default, options: [.allowBluetooth, .allowBluetoothA2DP])
+                try session.setCategory(
+                    .playback,
+                    mode: .default,
+                    options: [.allowBluetooth, .allowBluetoothA2DP, .allowBluetoothHFP, .allowAirPlay]
+                )
             }
             if !session.isOtherAudioPlaying {
                 try session.setActive(true, options: [.notifyOthersOnDeactivation])
@@ -136,6 +188,9 @@ final class NowPlayingManager {
         } catch {
             print("Playa: ensureSessionForPlayback failed: \(error)")
         }
+        // AVRCP is tied to the Now Playing session — re-enable without
+        // touching the current track info.
+        refreshCommandEnablement()
     }
 
     /// Push current track/state to the lock screen. Call on every play/pause/seek

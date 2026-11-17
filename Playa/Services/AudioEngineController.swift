@@ -150,11 +150,23 @@ final class AudioEngineController: ObservableObject {
 
     /// - parameter forceEngine: play through the local-file engine even when
     ///   streaming would be faster (Library > Cached songs, for pitch control).
+    ///   When gapless/crossfade is on, we always route through the two-chain
+    ///   engine so manual taps also crossfade smoothly.
     func setQueue(_ tracks: [Track], startAt index: Int = 0, forceEngine: Bool = false) {
         queue = tracks
         queueIndex = index
-        queuePrefersEngine = forceEngine
-        Task { await loadAndPlay(track: tracks[index], chain: activeChain, startPlayback: true) }
+        // Force engine whenever crossfade is enabled so the manual-tap path
+        // gets the same two-chain equal-power fade as gapless skip.
+        let wantEngine = forceEngine || (isGaplessEnabled && crossfadeDuration > 0)
+        queuePrefersEngine = wantEngine
+        // For a crossfade-capable tap we need two distinct chains: capture the
+        // outgoing chain inside loadAndPlay and hand it the standby chain.
+        if isPlaying && isGaplessEnabled && crossfadeDuration > 0 {
+            let incoming = standbyChainAndSwap()
+            Task { await loadAndPlay(track: tracks[index], chain: incoming, startPlayback: true) }
+        } else {
+            Task { await loadAndPlay(track: tracks[index], chain: activeChain, startPlayback: true) }
+        }
     }
 
     func play() {
@@ -237,19 +249,32 @@ final class AudioEngineController: ObservableObject {
         playbackGeneration += 1
         let generation = playbackGeneration
         seekOffset = 0
-        // Stop the previous song IMMEDIATELY. Before this, the old chain kept
-        // playing underneath while the new track downloaded — the user heard
-        // the old song "in the background" behind the loading UI. Generation
-        // is already bumped, so the stop() completion callbacks are ignored.
-        chainA.player.stop()
-        chainB.player.stop()
-        streamPlayer.pause()
-        if let streamEndObserver {
-            NotificationCenter.default.removeObserver(streamEndObserver)
-            self.streamEndObserver = nil
+        let wasPlaying = isPlaying
+        let shouldCrossfade = wasPlaying && isGaplessEnabled && crossfadeDuration > 0
+        // Capture the chain that is currently audible before any stops.
+        // We do not stop immediately when we are going to crossfade — the
+        // outgoing level is ramped while the new file is prepared.
+        let outgoingChain: Chain? = shouldCrossfade ? activeChain : nil
+        if !shouldCrossfade {
+            // Hard cut path — no audible tail underneath the loading UI.
+            chainA.player.stop()
+            chainB.player.stop()
+            streamPlayer.pause()
+            if let streamEndObserver {
+                NotificationCenter.default.removeObserver(streamEndObserver)
+                self.streamEndObserver = nil
+            }
+            isPlaying = false
+            stopDisplayLink()
+        } else {
+            // Crossfade path: stop the streaming player (has no engine volume)
+            // but leave the outgoing engine chain alive so it can fade.
+            streamPlayer.pause()
+            if let streamEndObserver {
+                NotificationCenter.default.removeObserver(streamEndObserver)
+                self.streamEndObserver = nil
+            }
         }
-        isPlaying = false
-        stopDisplayLink()
         currentTime = 0
         duration = 0
         isBuffering = true
@@ -311,11 +336,38 @@ final class AudioEngineController: ObservableObject {
             chain.timePitch.rate = playbackRate
 
             if !engine.isRunning { try? engine.start() }
-            if startPlayback {
+
+            // If we arrived via a crossfade-capable manual tap, ramp the new
+            // chain from 0 while the captured outgoing chain fades to 0.
+            if let outgoing = outgoingChain, outgoing.player !== chain.player {
+                chain.player.volume = 0
                 chain.player.play()
-                isPlaying = true
-                startDisplayLink()
+                // Note: we have not yet set isPlaying true for display; keep the
+                // outgoing song audible during the fade by not pausing it.
+                let steps = max(Int(crossfadeDuration * 50), 1) // 50 Hz volume automation
+                let total = crossfadeDuration
+                for i in 0...steps {
+                    guard generation == playbackGeneration else { return }
+                    let t = Float(i) / Float(steps)
+                    outgoing.player.volume = 1 - t
+                    chain.player.volume = t
+                    try? await Task.sleep(nanoseconds: UInt64(total / Double(steps) * 1_000_000_000))
+                }
+                outgoing.player.stop()
+                outgoing.player.volume = 1
+                chain.player.volume = 1
+            } else if let _ = outgoingChain {
+                // Incoming reuses same chain as outgoing (rare after swap fix) — hard cut
+                if startPlayback {
+                    chain.player.play()
+                }
+            } else {
+                if startPlayback {
+                    chain.player.play()
+                }
             }
+            isPlaying = startPlayback
+            if startPlayback { startDisplayLink() }
             isBuffering = false
             bufferingProgress = nil
             NowPlayingManager.shared.update(track: track, isPlaying: isPlaying, currentTime: 0, duration: duration)
