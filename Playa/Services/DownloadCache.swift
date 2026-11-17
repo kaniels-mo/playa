@@ -37,29 +37,76 @@ actor DownloadCache {
     }()
 
     private var inFlight: [String: Task<URL, Error>] = [:]
+    // Tracks which cached files were downloaded at highest quality. Marker is a
+    // tiny sidecar "<id>.hq" file; a low-quality .m4a without .hq means it was
+    // the fast-start 128 kbps version and should be upgraded when a playlist
+    // asks for highest quality.
+    private var highestMarkers: Set<String> = []
 
+    private func markerURL(for trackID: String) -> URL {
+        cacheDirectory.appendingPathComponent("\(trackID).hq")
+    }
+
+    /// - parameter quality: .fastStart for streaming/background caching,
+    ///   .highest for explicit playlist offline downloads. Playlist downloads
+    ///   overwrite a fastStart file so offline playback is always the best
+    ///   YouTube can provide.
     /// - parameter onProgress: download completion 0...1 when the total size
     ///   is known (chunked path); may never fire for small whole-file loads.
-    func localFileURL(for track: Track, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+    func localFileURL(
+        for track: Track,
+        quality: YouTubeStreamService.AudioQuality = .fastStart,
+        onProgress: (@Sendable (Double) -> Void)? = nil
+    ) async throws -> URL {
         let cached = cacheDirectory.appendingPathComponent("\(track.id).m4a")
+        let markerPath = markerURL(for: track.id).path
+
         if FileManager.default.fileExists(atPath: cached.path) {
-            return cached
+            if quality == .highest, !highestMarkers.contains(track.id) && !FileManager.default.fileExists(atPath: markerPath) {
+                // Existing file is fastStart quality — upgrade it to highest.
+                // Evict the low-quality file so the redownload produces the
+                // best available bitrate for this playlist offline entry.
+            } else {
+                return cached
+            }
         }
-        if let existing = inFlight[track.id] {
+        // Deduplicate by quality-aware key so a fastStart in-flight download
+        // doesn't block the high-quality upgrade download.
+        let flightKey = "\(track.id):\(quality.snapshotKey)"
+        if let existing = inFlight[flightKey] {
             return try await existing.value
         }
 
         let task = Task<URL, Error> {
-            let remoteURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id)
+            let remoteURL: URL
+            if quality == .highest {
+                remoteURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id, quality: .highest)
+            } else {
+                remoteURL = try await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id, quality: .fastStart)
+            }
             try await DownloadCache.shared.downloadFile(from: remoteURL, to: cached, onProgress: onProgress)
+            if quality == .highest {
+                // Mark as high-quality so future localFileURL(.highest) calls
+                // don't redownload on every playlist add.
+                try? "".write(toFile: markerPath, atomically: true, encoding: .utf8)
+                highestMarkers.insert(track.id)
+            }
             return cached
         }
-        inFlight[track.id] = task
-        defer { inFlight[track.id] = nil }
+        inFlight[flightKey] = task
+        defer { inFlight[flightKey] = nil }
         let result = try await task.value
         cacheVersion += 1
         NotificationCenter.default.post(name: .downloadCacheDidUpdate, object: nil)
         return result
+    }
+
+    /// Playlist-specific entry point: always downloads at the highest
+    /// natively-playable quality (~256 kbps m4a on YouTube, the closest
+    /// to lossless achievable from that source). Overwrites a fastStart
+    /// file if present.
+    func localFileURLHighestQuality(for track: Track, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> URL {
+        try await localFileURL(for: track, quality: .highest, onProgress: onProgress)
     }
 
     /// The fully downloaded cache file for a track, if it exists. A non-nil
@@ -80,8 +127,16 @@ actor DownloadCache {
     func evictCachedStream(for track: Track) {
         let cached = cacheDirectory.appendingPathComponent("\(track.id).m4a")
         try? FileManager.default.removeItem(at: cached)
+        try? FileManager.default.removeItem(at: markerURL(for: track.id))
+        highestMarkers.remove(track.id)
         cacheVersion += 1
         NotificationCenter.default.post(name: .downloadCacheDidUpdate, object: nil)
+    }
+
+    /// Returns true when a cached file is highest-quality (playlist offline);
+    /// false when it is the fastStart 128 kbps version or missing.
+    func isHighestQuality(trackID: String) -> Bool {
+        highestMarkers.contains(trackID) || FileManager.default.fileExists(atPath: markerURL(for: trackID).path)
     }
 
     // MARK: - Size / offline introspection
@@ -242,6 +297,7 @@ actor DownloadCache {
         if let files = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
             files.forEach { try? FileManager.default.removeItem(at: $0) }
         }
+        highestMarkers.removeAll()
         cacheVersion += 1
         NotificationCenter.default.post(name: .downloadCacheDidUpdate, object: nil)
     }

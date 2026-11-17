@@ -22,15 +22,15 @@ struct HomeView: View {
                     .padding(.horizontal)
 
                     ZStack {
-                        RoundedRectangle(cornerRadius: 22).fill(Color.black)
+                        RoundedRectangle(cornerRadius: 24).fill(Color.black)
                         ArtistWheelView(artists: featuredArtists, onFocusChange: { artist in
                             focusedArtist = artist
                         }, onPlayArtist: { artist in
                             playArtistMix(artist)
                         })
-                        .padding(.vertical, 12)
+                        .padding(.vertical, 16)
                     }
-                    .frame(height: 220)
+                    .frame(height: 264)
                     .padding(.horizontal)
 
                     if !library.recentlyPlayed.isEmpty {
@@ -87,10 +87,10 @@ struct HomeView: View {
     }
 
     private func section(title: String, tracks: [Track]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.headline).padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     ForEach(tracks.prefix(12)) { track in
                         TrackTile(track: track) {
                             player.setQueue(tracks, startAt: tracks.firstIndex(of: track) ?? 0)
@@ -119,19 +119,21 @@ private struct TrackTile: View {
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 AsyncImage(url: track.thumbnailURL) { image in
                     image.resizable().scaledToFill()
                 } placeholder: {
                     Color(.secondarySystemBackground)
                 }
-                .frame(width: 128, height: 128)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                // Compact square so Recently Played occupies less vertical
+                // space, letting the For You cards dominate.
+                .frame(width: 84, height: 84)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                 Text(track.title).font(.caption.weight(.medium)).lineLimit(1)
                 Text(track.artistName).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(width: 128)
+            .frame(width: 84)
         }
         .buttonStyle(.plain)
     }

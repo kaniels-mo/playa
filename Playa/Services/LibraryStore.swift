@@ -46,16 +46,22 @@ final class LibraryStore: ObservableObject {
         ensurePlaylistFullyCached(playlistID)
     }
 
-    /// Background-downloads every song in the playlist that isn't already
-    /// cached, so playlist songs are always fully local (fast engine
-    /// playback + pitch). Sequential to avoid saturating the connection.
+    /// Background-downloads every song in the playlist at **highest** quality
+    /// so offline playback is the best YouTube can provide (~256 kbps m4a,
+    /// the highest natively-decodable from that source). Sequential to avoid
+    /// saturating the connection. If a low-quality fastStart file already
+    /// exists, it is upgraded to highest.
     private func ensurePlaylistFullyCached(_ playlistID: UUID) {
         guard let playlist = playlists.first(where: { $0.id == playlistID }) else { return }
         let songs = tracks(in: playlist)
         Task {
             for song in songs {
-                if await DownloadCache.shared.cachedFileURL(for: song) == nil {
-                    _ = try? await DownloadCache.shared.localFileURL(for: song)
+                let cached = await DownloadCache.shared.cachedFileURL(for: song)
+                let isHQ = await DownloadCache.shared.isHighestQuality(trackID: song.id)
+                // If the file exists and is already high-quality, skip.
+                // If it exists but is fastStart, or is missing, download high.
+                if cached == nil || !isHQ {
+                    _ = try? await DownloadCache.shared.localFileURLHighestQuality(for: song)
                 }
             }
         }

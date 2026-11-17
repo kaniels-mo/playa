@@ -31,13 +31,25 @@ actor YouTubeStreamService {
         }
     }
 
+    enum AudioQuality: String {
+        /// ~128 kbps m4a, closest to target — optimized for fast time-to-first-audio streaming.
+        case fastStart
+        /// Highest available m4a (typically ~256 kbps) or highest mp4 — used for
+        /// fully-downloaded playlist offline files.
+        case highest
+
+        var snapshotKey: String { rawValue }
+    }
+
     /// In-memory cache so we don't re-resolve the same video repeatedly in one session.
     /// Signed stream URLs expire after a few hours, so this is intentionally not persisted.
+    /// Keyed by "\(videoID):\(quality.rawValue)" so fast and high don't collide.
     private var resolvedCache: [String: (url: URL, resolvedAt: Date)] = [:]
     private let cacheLifetime: TimeInterval = 60 * 30 // 30 min safety margin
 
-    func resolveAudioURL(videoID: String) async throws -> URL {
-        if let cached = resolvedCache[videoID], Date().timeIntervalSince(cached.resolvedAt) < cacheLifetime {
+    func resolveAudioURL(videoID: String, quality: AudioQuality = .fastStart) async throws -> URL {
+        let key = "\(videoID):\(quality.snapshotKey)"
+        if let cached = resolvedCache[key], Date().timeIntervalSince(cached.resolvedAt) < cacheLifetime {
             return cached.url
         }
 
@@ -45,34 +57,61 @@ actor YouTubeStreamService {
             let youtube = YouTube(videoID: videoID, methods: [.local, .remote])
             let streams = try await youtube.streams
 
-            // Audio-only m4a closest to 128 kbps. Playback waits for the FULL
-            // file to download before the first sound, so the earlier
-            // "highest bitrate" pick roughly doubled the wait for no audible
-            // benefit on phone speakers. Fall back to a natively playable
-            // combined MP4 (AAC decodes in AVAudioFile; WebM/Opus does not).
-            let audioOnly = streams.filterAudioOnly().filter { $0.fileExtension == .m4a }
-            let targetBitrate = 128_000
-            guard let best = audioOnly.min(by: {
-                    abs(($0.bitrate ?? targetBitrate) - targetBitrate) < abs(($1.bitrate ?? targetBitrate) - targetBitrate)
-                })
-                ?? streams.filterVideoAndAudio()
+            let best: YouTubeKit.Stream
+            switch quality {
+            case .fastStart:
+                // Audio-only m4a closest to 128 kbps. Playback waits for the FULL
+                // file to download before the first sound, so the earlier
+                // "highest bitrate" pick roughly doubled the wait for no audible
+                // benefit on phone speakers. Fall back to a natively playable
+                // combined MP4 (AAC decodes in AVAudioFile; WebM/Opus does not).
+                let audioOnly = streams.filterAudioOnly().filter { $0.fileExtension == .m4a }
+                let targetBitrate = 128_000
+                guard let picked = audioOnly.min(by: {
+                        abs(($0.bitrate ?? targetBitrate) - targetBitrate) < abs(($1.bitrate ?? targetBitrate) - targetBitrate)
+                    })
+                    ?? streams.filterVideoAndAudio()
+                        .filter({ $0.isNativelyPlayable && $0.fileExtension == .mp4 })
+                        .highestAudioBitrateStream()
+                else {
+                    throw StreamError.noAudioStreamAvailable
+                }
+                best = picked
+
+            case .highest:
+                // Highest natively-playable m4a. WebM/Opus may be higher bitrate
+                // on YouTube but cannot be decoded by AVAudioFile, so we stay
+                // with m4a ~256 kbps as the highest lossless-adjacent YouTube can offer.
+                // Fall back to the largest mp4 v/a stream if no m4a exists.
+                let audioOnly = streams.filterAudioOnly().filter { $0.fileExtension == .m4a }
+                if !audioOnly.isEmpty {
+                    // Use the max-bitrate m4a; if equal, prefer the one flagged highest
+                    best = audioOnly.max(by: { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) })!
+                } else if let mp4Best = streams.filterVideoAndAudio()
                     .filter({ $0.isNativelyPlayable && $0.fileExtension == .mp4 })
-                    .highestAudioBitrateStream()
-            else {
-                throw StreamError.noAudioStreamAvailable
+                    .max(by: { ($0.bitrate ?? 0) < ($1.bitrate ?? 0) }) {
+                    best = mp4Best
+                } else {
+                    throw StreamError.noAudioStreamAvailable
+                }
             }
 
             // Per YouTubeKit docs: with preroll ads YouTube may only serve the
             // stream after a short wait; requesting earlier fails with 403.
             try await best.waitUntilAvailable()
 
-            resolvedCache[videoID] = (best.url, Date())
+            resolvedCache[key] = (best.url, Date())
             return best.url
         } catch let error as StreamError {
             throw error
         } catch {
             throw StreamError.resolutionFailed(error)
         }
+    }
+
+    /// Convenience for the playlist offline path.
+    func resolveHighestQualityAudioURL(videoID: String) async throws -> URL {
+        try await resolveAudioURL(videoID: videoID, quality: .highest)
     }
 
     /// Fetches lightweight metadata (title, channel, thumbnail, duration) for a video.
