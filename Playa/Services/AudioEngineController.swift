@@ -66,6 +66,12 @@ final class AudioEngineController: ObservableObject {
     private var sampleRate: Double = 44100
     private var queue: [Track] = []
     private var queueIndex: Int = -1
+    // Prevents scheduleGaplessLookahead from scheduling multiple overlapping
+    // timers; set true while a crossfade is in progress, cleared when done/aborted.
+    private var isCrossfading = false
+    private var crossfadeTask: Task<Void, Never>?
+    // Absolute dispatch timestamp for the next gapless fire, nil = not scheduled.
+    private var gaplessWorkItem: DispatchWorkItem?
 
     /// Incremented on every load/skip/crossfade. AVAudioPlayerNode's scheduleFile
     /// completion handler fires on manual stop() as well as natural end-of-track,
@@ -259,6 +265,7 @@ final class AudioEngineController: ObservableObject {
     private func loadAndPlay(track: Track, chain: Chain, startPlayback: Bool) async {
         playbackGeneration += 1
         let generation = playbackGeneration
+        cancelGaplessTimer()
         seekOffset = 0
         let wasPlaying = isPlaying
         let shouldCrossfade = wasPlaying && isGaplessEnabled && crossfadeDuration > 0
@@ -508,40 +515,53 @@ final class AudioEngineController: ObservableObject {
         }
     }
 
+    private func cancelGaplessTimer() {
+        gaplessWorkItem?.cancel()
+        gaplessWorkItem = nil
+        crossfadeTask?.cancel()
+        crossfadeTask = nil
+    }
+
     /// Fires ~`crossfadeDuration` seconds before the current track ends: pre-loads
     /// the next track into the standby chain and cross-fades main-mixer volume
     /// between the two chains so there's no silence gap between songs.
-    /// Called on track load and on every seek so a fast-forward to near the
-    /// end still triggers the fade (delay is remaining time, not absolute).
+    /// Called on track load and on every seek so a fast-forward still
+    /// crossfades — the old DispatchQueue timer was keyed to the original
+    /// start and its generation is now stale.
+    /// Uses a single cancellable work item to prevent overlapping timers
+    /// from racing, which was the source of intermittent hard cuts.
     private func scheduleGaplessLookahead(generation: Int) {
+        cancelGaplessTimer()
         guard isGaplessEnabled, queueIndex + 1 < queue.count, duration > crossfadeDuration, duration > 0 else { return }
-        // Remaining time until the end from *now*, discounted for the fade window.
-        // After a seek currentTime is the new position, so this correctly shrinks
-        // the wait and may be 0 => immediate crossfade.
         let remaining = max(duration - max(currentTime, 0), 0)
         guard remaining > crossfadeDuration else {
             // Already inside the fade window (e.g. slider dragged to the last
             // second) — crossfade immediately rather than waiting for the
             // natural end-of-track hard cut.
+            guard !isCrossfading else { return }
             if isPlaying {
-                Task { await self.crossfadeToNext() }
+                crossfadeTask = Task { await self.crossfadeToNext() }
             }
             return
         }
         let delay = max(remaining - crossfadeDuration, 0)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+        let work = DispatchWorkItem { [weak self] in
             guard let self, self.isPlaying, generation == self.playbackGeneration else { return }
-            // Re-validate remaining — a second seek may have re-armed with a
-            // later generation, in which case this stale timer bails.
-            guard self.currentTime + self.crossfadeDuration >= self.duration - 0.05 else {
+            guard !self.isCrossfading else { return }
+            guard self.currentTime + self.crossfadeDuration >= self.duration - 0.1 else {
                 self.scheduleGaplessLookahead(generation: self.playbackGeneration)
                 return
             }
-            Task { await self.crossfadeToNext() }
+            self.crossfadeTask = Task { await self.crossfadeToNext() }
         }
+        gaplessWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func crossfadeToNext() async {
+        guard !isCrossfading else { return }
+        isCrossfading = true
+        defer { isCrossfading = false }
         let outgoing = activeChain
         let nextTrack = queue[queueIndex + 1]
         queueIndex += 1
@@ -632,6 +652,17 @@ final class AudioEngineController: ObservableObject {
         guard let nodeTime = activeChain.player.lastRenderTime,
               let playerTime = activeChain.player.playerTime(forNodeTime: nodeTime) else { return }
         currentTime = seekOffset + Double(playerTime.sampleTime) / playerTime.sampleRate
+
+        // Poll-based crossfade trigger — reliable even when a DispatchQueue timer
+        // would have been stale after pause/resume or a metadata-poor duration.
+        // Fires when remaining time is within the fade window and we are not
+        // already crossfading.
+        if isGaplessEnabled, queueIndex + 1 < queue.count, duration > 0, !isCrossfading, isPlaying {
+            let remaining = duration - currentTime
+            if remaining <= crossfadeDuration + 0.05, remaining > 0 || currentTime > 0 {
+                crossfadeTask = Task { await self.crossfadeToNext() }
+            }
+        }
         NowPlayingManager.shared.update(track: currentTrack, isPlaying: isPlaying, currentTime: currentTime, duration: duration)
     }
 
