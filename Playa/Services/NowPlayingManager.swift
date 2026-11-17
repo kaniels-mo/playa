@@ -47,10 +47,9 @@ final class NowPlayingManager {
             try session.setCategory(
                 .playback,
                 mode: .default,
-                options: [.allowBluetooth, .allowBluetoothA2DP, .allowBluetoothHFP, .allowAirPlay]
+                options: [.allowBluetooth, .allowBluetoothA2DP, .allowAirPlay]
             )
             try session.setActive(true, options: [.notifyOthersOnDeactivation])
-            session.setPreferredSampleRate(44100, error: nil)
         } catch {
             print("Playa: failed to configure audio session: \(error)")
         }
@@ -112,9 +111,6 @@ final class NowPlayingManager {
         center.skipForwardCommand.preferredIntervals = [15]
         center.skipBackwardCommand.preferredIntervals = [15]
         center.stopCommand.isEnabled = false
-        // Keep the command that AirPods use for double-tap reliably enabled;
-        // iOS may disable it after a route change if a Now Playing item is stale.
-        center.togglePlayPauseCommand.preferredTitle = "Play/Pause"
 
         // Retain each target token — discarding it releases the target.
         let playToken = center.playCommand.addTarget { [weak self] _ in
@@ -179,7 +175,7 @@ final class NowPlayingManager {
                 try session.setCategory(
                     .playback,
                     mode: .default,
-                    options: [.allowBluetooth, .allowBluetoothA2DP, .allowBluetoothHFP, .allowAirPlay]
+                    options: [.allowBluetooth, .allowBluetoothA2DP, .allowAirPlay]
                 )
             }
             if !session.isOtherAudioPlaying {
