@@ -80,7 +80,9 @@ struct SearchView: View {
         Task {
             do {
                 results = try await YouTubeDataAPI.shared.search(query: query)
-                player.prefetch(Array(results.prefix(3)))
+                // Do not prefetch 3 tracks here — it created concurrent
+                // downloads for songs the user hadn't chosen. Single-track
+                // prefetch happens in setQueue via prefetchNextInQueue.
             } catch YouTubeDataAPI.APIError.missingAPIKey {
                 errorMessage = "Add your YouTube Data API key in Info.plist (YOUTUBE_API_KEY) to enable search."
             } catch {

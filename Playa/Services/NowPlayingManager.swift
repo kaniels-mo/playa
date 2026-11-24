@@ -192,12 +192,15 @@ final class NowPlayingManager {
     /// Push current track/state to the lock screen. Call on every play/pause/seek
     /// and periodically (every ~0.5s) while playing so the scrub bar stays in sync.
     func update(track: Track?, isPlaying: Bool, currentTime: TimeInterval, duration: TimeInterval) {
-        DispatchQueue.main.async { [weak self] in
+        // Direct main-thread update — DispatchQueue.main.async caused the
+        // lock-screen Play/Pause glyph to lag one step behind after an
+        // AirPods/AVRCP pause (info was set after the remote returned).
+        let needsUpdate = Thread.isMainThread
+        let apply: () -> Void = { [weak self] in
             guard let self, let track else {
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
                 return
             }
-
             var info: [String: Any] = [
                 MPMediaItemPropertyTitle: track.title,
                 MPMediaItemPropertyArtist: track.artistName,
@@ -227,6 +230,11 @@ final class NowPlayingManager {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             // Ensure commands never silently disable after a background period.
             self.refreshCommandEnablement()
+        }
+        if needsUpdate {
+            apply()
+        } else {
+            DispatchQueue.main.async { apply() }
         }
     }
 }

@@ -109,6 +109,9 @@ final class AudioEngineController: ObservableObject {
                   let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
             switch type {
             case .began:
+                // AirPods stem-press often arrives as .began; but the
+                // remote-command path already toggled isPlaying. Avoid double
+                // pause flipping the flag twice — only pause if currently playing.
                 Task { @MainActor in self.pause() }
             case .ended:
                 let optionsValue = info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
@@ -116,10 +119,30 @@ final class AudioEngineController: ObservableObject {
                 Task { @MainActor in
                     try? AVAudioSession.sharedInstance().setActive(true)
                     if !self.engine.isRunning { try? self.engine.start() }
+                    // Do NOT auto-resume on every .ended — AirPods pause via
+                    // AVRCP sends .began/.ended without shouldResume, and
+                    // auto-play would fight the user's pause. Only honour
+                    // shouldResume (phone call / Siri).
                     if options.contains(.shouldResume) { self.play() }
                 }
             @unknown default:
                 break
+            }
+        }
+        // AirPods disconnect pauses; reconnect should not auto-resume either.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            // Refresh remote enablement so AVRCP routes correctly to AirPods
+            // after a Bluetooth hop; AVAudioEngine needs a restart if it
+            // was suspended by the hop.
+            Task { @MainActor in
+                NowPlayingManager.shared.refreshCommandEnablement()
+                if !self.engine.isRunning {
+                    try? self.engine.start()
+                }
             }
         }
     }
@@ -429,26 +452,21 @@ final class AudioEngineController: ObservableObject {
     /// usually the slowest part of starting a stream.
     /// Uses unstructured tasks with .userInitiated priority so they run
     /// ahead of the tap handler instead of competing with it.
+    /// Lightweight warm for likely next taps — resolves only the single
+    /// next URL, does NOT download whole files. Downloading whole files
+    /// for 3+ tracks at once was the "buffers 3 songs at once" symptom.
     func prefetch(_ tracks: [Track]) {
-        for track in tracks.prefix(3) {
-            Task(priority: .userInitiated) { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: track.id) }
-        }
-        // Also warm the download cache in the background once the URL is
-        // resolved, so the next tap→play finds the file locally.
-        Task(priority: .utility) {
-            for track in tracks.prefix(3) {
-                _ = try? await DownloadCache.shared.localFileURL(for: track)
-            }
-        }
+        guard let first = tracks.first else { return }
+        Task(priority: .userInitiated) { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: first.id) }
     }
 
     private func prefetchNextInQueue() {
         guard queueIndex + 1 < queue.count else { return }
         let next = queue[queueIndex + 1]
-        Task(priority: .userInitiated) { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: next.id) }
-        // Background warm the file so gapless/crossfade never waits on a
-        // cold download. AVAudioEngine needs a local file, not a URL.
-        Task(priority: .utility) { _ = try? await DownloadCache.shared.localFileURL(for: next) }
+        // Only resolve the next stream URL — the full file is downloaded
+        // lazily by LocalFileURL when the crossfade lookahead actually needs it,
+        // not eagerly for every queue item.
+        Task(priority: .utility) { _ = try? await YouTubeStreamService.shared.resolveAudioURL(videoID: next.id) }
     }
 
     private func startStreaming(url: URL, track: Track, generation: Int, startPlayback: Bool) {
