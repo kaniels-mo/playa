@@ -135,10 +135,11 @@ final class AudioEngineController: ObservableObject {
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] _ in
+            guard let self else { return }
             // Refresh remote enablement so AVRCP routes correctly to AirPods
             // after a Bluetooth hop; AVAudioEngine needs a restart if it
             // was suspended by the hop.
-            Task { @MainActor in
+            Task { @MainActor [self] in
                 NowPlayingManager.shared.refreshCommandEnablement()
                 if !self.engine.isRunning {
                     try? self.engine.start()
